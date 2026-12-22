@@ -4,7 +4,8 @@ import os
 import warnings
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")   # these tests need PyTorch; see docs/training.md
 
 from cpoint.model import PAD, CpointModel, ModelConfig, loss
 from cpoint.train import load_config, model_config

@@ -9,8 +9,8 @@ description = "Training a small model to write Baroque counterpoint"
 requires-python = ">=3.10"
 dependencies = ["numpy"]
 
+# PyTorch is deliberately not listed: which build to install depends on the GPU, see docs/training.md.
 [project.optional-dependencies]
-train = ["torch"]
 dev = ["pytest", "verovio", "mido"]
 
 [tool.setuptools.packages.find]

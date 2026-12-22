@@ -263,9 +263,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 2
         canonical = False
 
-    device = "cuda" if args.device != "cpu" and torch.cuda.is_available() else "cpu"
-    if args.device == "cuda" and device != "cuda":
-        print("error: --device cuda was requested but CUDA is not available", file=sys.stderr)
+    from cpoint.train import TrainError, pick_device   # the same checks as training, including a test computation
+    try:
+        device = str(pick_device(args.device))
+    except TrainError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
     model, ckpt = load_model(args.ckpt, device)
     if len(prefix) > model.cfg.max_len:

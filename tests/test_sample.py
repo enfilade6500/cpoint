@@ -4,7 +4,8 @@ import warnings
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")   # these tests need PyTorch; see docs/training.md
 
 from cpoint.model import CpointModel, ModelConfig
 from cpoint.sample import EOS, GenerationError, generate, load_model, main, pick_token

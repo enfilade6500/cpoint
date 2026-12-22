@@ -9,7 +9,8 @@ import types
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")   # these tests need PyTorch; see docs/training.md
 
 from cpoint import data as data_module
 from cpoint import train as train_module

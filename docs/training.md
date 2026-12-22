@@ -47,6 +47,18 @@ python -m cpoint.train --data ~/cpoint-datasets/chorales --out runs/chorales-sma
 * It prints the device, the parameter count (5.1M), then one line every 25
   steps with the training loss and tokens per second, and the validation loss
   every 250 steps. A `*` marks a new best validation loss.
+* Check the start against these reference values, which are the same on
+  every machine if the dataset was built as above:
+
+  ```
+  model      5,075,456 parameters
+  eval set   128 excerpts, 55,575 tokens, fingerprint 2c4b025823b5
+  step      0/10000 | val 5.2648
+  ```
+
+  The fingerprint confirms the data is identical to what was tested. The
+  step-0 loss was measured on CPU; on the GPU it should agree to the digits
+  shown. If it does not, stop and send the output.
 * Stop it at any time with Ctrl-C. It saves a checkpoint and exits. To
   continue, replace `--config ...` with `--resume` (the run remembers its
   settings, and passing both is an error); it picks up exactly where it
@@ -58,7 +70,7 @@ python -m cpoint.train --data ~/cpoint-datasets/chorales --out runs/chorales-sma
 * The run directory holds `config.json`, `metrics.jsonl` (everything that was
   printed, as JSON lines), `ckpt_last.pt` and `ckpt_best.pt` (lowest
   validation loss so far).
-* The schedule is 10,000 steps. With 279 training pieces the model will start
+* The schedule is 10,000 steps. With 285 training pieces the model will start
   to overfit well before that: training loss keeps falling while validation
   loss turns upward. That is expected, and `ckpt_best.pt` is the one to use.
 * `configs/cpu_demo.json` is a 0.9M-parameter model that trains in about ten

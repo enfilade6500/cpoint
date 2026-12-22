@@ -1,0 +1,25 @@
+# Score sources for cpoint. Tab-separated: name, tier, url, note
+# Tier A: core Bach, voice-separated Humdrum **kern
+# Tier B: other Baroque (kern, or DCML MuseScore + TSV note tables)
+# Tier C: Renaissance polyphony (Josquin Research Project), optional pretraining data
+# Raw scores are NOT committed to this repo; scripts/fetch_data.sh clones them and
+# writes the exact commit of each into data/sources.lock.
+bach-370-chorales	A	https://github.com/craigsapp/bach-370-chorales	370 four-part chorales
+bach-wtc	A	https://github.com/humdrum-tools/bach-wtc	Well-Tempered Clavier I+II, 48 preludes + 48 fugues
+bach-inventions	A	https://github.com/humdrum-tools/inventions	15 two-part inventions + 15 three-part sinfonias
+bach-art-of-fugue	A	https://github.com/craigsapp/art-of-the-fugue	Art of Fugue, open score
+bach-musical-offering	A	https://github.com/craigsapp/bach-musical-offering	Musical Offering canons, ricercars, trio sonata
+organ-fugues	A	https://github.com/pvankranenburg/kernscores	Organ fugues by Bach and contemporaries
+corelli-kern	B	https://github.com/musedata/humdrum-corelli	Corelli opp. 1-6 from MuseData, kern
+vivaldi-op6	B	https://github.com/craigsapp/vivaldi-op6	Vivaldi op. 6 concertos, kern
+vivaldi-musedata	B	https://github.com/musedata/vivaldi	Vivaldi from MuseData
+scarlatti-sonatas	B	https://github.com/craigsapp/scarlatti-keyboard-sonatas	Scarlatti keyboard sonatas, kern (not voice-separated)
+dcml-corelli	B	https://github.com/DCMLab/corelli	Corelli trio sonatas, DCML format
+dcml-couperin-concerts	B	https://github.com/DCMLab/couperin_concerts	Couperin concerts, DCML format
+dcml-couperin-clavecin	B	https://github.com/DCMLab/couperin_clavecin	Couperin keyboard, DCML format
+dcml-bach-suites	B	https://github.com/DCMLab/bach_en_fr_suites	Bach English and French suites, DCML format
+dcml-bach-solo	B	https://github.com/DCMLab/bach_solo	Bach solo violin and cello, DCML format
+dcml-frescobaldi	B	https://github.com/DCMLab/frescobaldi_fiori_musicali	Frescobaldi Fiori musicali, DCML format
+dcml-handel-keyboard	B	https://github.com/DCMLab/handel_keyboard	Handel keyboard, DCML format
+dcml-pergolesi	B	https://github.com/DCMLab/pergolesi_stabat_mater	Pergolesi Stabat Mater, DCML format
+jrp-scores	C	https://github.com/josquin-research-project/jrp-scores	Josquin Research Project: Renaissance polyphony, kern

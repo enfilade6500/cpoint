@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# raw scores, derived datasets and model outputs stay out of the repo
+/data/raw/
+/data/processed/
+/runs/
+/checkpoints/
+*.pt
+*.ckpt

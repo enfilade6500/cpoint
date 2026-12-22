@@ -18,6 +18,7 @@ that was fetched. To download them (about 950 MB, under a minute):
 ```bash
 scripts/fetch_data.sh ~/cpoint-data ABC     # tiers: A core Bach, B other Baroque, C Renaissance
 python3 scripts/inventory.py ~/cpoint-data --tsv ~/cpoint-data-inventory.tsv
+python3 scripts/time_resolution.py ~/cpoint-data   # how fine a time grid each collection needs
 ```
 
 The inventory reports, per source, how many pieces there are, how many voices

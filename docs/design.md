@@ -196,8 +196,26 @@ def parse_kern_file(path: str, piece_id: str | None = None, source: str = "") ->
 * Ties are merged. Grace notes are dropped and counted in `meta`.
 * Repeats are not expanded; the file is read once, top to bottom.
 * Spelling goes to `tpc`, fermatas and ornament signs to their fields.
+* Main line: after ties are merged, the top voice keeps the highest of the
+  notes that start together, the bottom voice the lowest, inner voices the
+  one nearest the previous main-line pitch. A note that starts while the main
+  line still sounds is always an extra.
+* Alternative readings (`*strophe`, `*S/sic`, `*S/ossia`): only the first
+  reading is kept; the others are alternatives, not simultaneous notes, so
+  they are dropped and counted in `meta["strophe_notes_dropped"]`.
+* All notes of a chord get the duration of the chord's first note.
+* `Bar.offset` for the second half of a split bar also requires the first
+  half to start at metric position 0 in the same meter.
+* Meter, key signature and key are one timeline per piece, by majority of
+  the voices.
+* Known limits, flagged as warnings in `report.tsv`: files whose spines are
+  stored top voice first (`voice_order_not_descending`), keyboard preludes
+  encoded as one spine (most notes land in extras), and rhythmically
+  inconsistent files (`rhythm_inconsistent`).
 * `scripts/parse_corpus.py DATA_DIR OUT_DIR` writes one `.json.gz` per piece
   under `OUT_DIR/<source>/` and a `report.tsv`.
+* `scripts/crosscheck_verovio.py DATA_DIR --out TSV` compares every parse
+  with verovio's reading of the same file (onset and pitch of every note).
 
 ## 6. Rule checker (`cpoint.rules`)
 

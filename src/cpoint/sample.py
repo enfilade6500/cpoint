@@ -208,6 +208,8 @@ def _make_mask(canonical: bool, max_bars: Optional[int], min_bars: Optional[int]
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    from cpoint.util import safe_console
+    safe_console()
     ap = argparse.ArgumentParser(prog="python -m cpoint.sample", description="Write samples of a trained model.")
     ap.add_argument("--ckpt", required=True, help="a checkpoint written by cpoint.train")
     ap.add_argument("--out", required=True, help="output file, one JSON object per sample")

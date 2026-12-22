@@ -65,6 +65,10 @@ from fractions import Fraction
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from cpoint.util import replace_file, safe_console  # noqa: E402,F401
+
+safe_console()
+
 from cpoint.kern import parse_kern  # noqa: E402
 
 COLUMNS = ["source", "path", "match", "raw_match", "ours", "verovio", "only_ours", "only_verovio",
@@ -766,7 +770,7 @@ def main():
         for row in rows:
             row["reason"] = " ".join(str(row["reason"]).split())[:300]
             writer.writerow(row)
-    os.replace(tmp, args.out)
+    replace_file(tmp, args.out)
 
     print(f"{'source':24} {'files':>6} {'match':>6} {'rate':>7} {'as it stands':>12} {'voices ok':>9} "
           f"{'ends differ':>11} {'bars ok':>8} {'times exact':>11}")

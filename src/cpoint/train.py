@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
+from cpoint.util import replace_file, safe_console
 from cpoint.data import PAD, Source, SyntheticSource, TokenFileSource, collate, fingerprint
 from cpoint.model import CpointModel, ModelConfig, loss as loss_fn
 
@@ -255,7 +256,7 @@ def save_checkpoint(path: str, payload: Dict[str, Any]) -> None:
         torch.save(payload, fh)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def load_checkpoint(path: str) -> Dict[str, Any]:
@@ -544,6 +545,7 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    safe_console()
     ap = argparse.ArgumentParser(prog="python -m cpoint.train", description="Train a cpoint model.")
     ap.add_argument("--data", help="dataset directory (meta.json, train.npz, val.npz)")
     ap.add_argument("--out", required=True, help="run directory")

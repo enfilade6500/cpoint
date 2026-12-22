@@ -42,6 +42,10 @@ import sys
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "src"))
 
+from cpoint.util import replace_file, safe_console  # noqa: E402,F401
+
+safe_console()
+
 import numpy as np  # noqa: E402
 
 from cpoint import tokens as T  # noqa: E402

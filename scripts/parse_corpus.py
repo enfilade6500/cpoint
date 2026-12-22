@@ -24,6 +24,10 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from cpoint.util import replace_file, safe_console  # noqa: E402,F401
+
+safe_console()
+
 from cpoint.kern import KernError, parse_kern_file  # noqa: E402
 
 COLUMNS = ["source", "path", "piece_id", "status", "error", "n_voices", "notes", "extras", "grace", "bars",
@@ -63,7 +67,7 @@ def parse_one(data_dir, out_dir, source, rel):
         score.meta["source_path"] = f"{source}/{row['path']}"
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         score.save(tmp_path)
-        os.replace(tmp_path, out_path)
+        replace_file(tmp_path, out_path)
     except Exception as exc:  # one bad file must never stop the run
         kind = "" if isinstance(exc, KernError) else type(exc).__name__ + ": "
         row.update(status="error", error=clean(kind + str(exc))[:300])
@@ -151,7 +155,7 @@ def main():
         writer = csv.DictWriter(fh, fieldnames=COLUMNS, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    os.replace(tmp, report_path)
+    replace_file(tmp, report_path)
     failed = sum(1 for r in rows if r["status"] != "ok")
     print(f"wrote {report_path}: {len(rows)} rows, {len(rows) - failed} ok, {failed} error")
     return 0

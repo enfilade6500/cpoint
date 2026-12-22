@@ -2,7 +2,7 @@
 # Tier A: core Bach, voice-separated Humdrum **kern
 # Tier B: other Baroque (kern, or DCML MuseScore + TSV note tables)
 # Tier C: Renaissance polyphony (Josquin Research Project), optional pretraining data
-# Raw scores are NOT committed to this repo; scripts/fetch_data.sh clones them and
+# Raw scores are NOT committed to this repo; scripts/fetch_data.py clones them and
 # writes the exact commit of each into data/sources.lock.
 bach-370-chorales	A	https://github.com/craigsapp/bach-370-chorales	370 four-part chorales
 bach-wtc	A	https://github.com/humdrum-tools/bach-wtc	Well-Tempered Clavier I+II, 48 preludes + 48 fugues

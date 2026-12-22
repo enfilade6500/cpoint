@@ -1,36 +1,52 @@
 # Training guide
 
-Everything here was rehearsed end to end on CPU in a fresh clone. What could
-not be tested is the GPU itself, so the first GPU run is also a test.
+Every command below is the same on Windows, Linux and macOS, and is run from
+the `cpoint` folder. All paths are inside that folder (`data/`, `runs/`) and
+are ignored by git.
+
+What has been tested: the whole path on Linux, on CPU, with Python 3.10 and
+PyTorch 2.14 and with Python 3.13 and PyTorch 2.16. What has not: Windows, and
+any GPU. The first GPU run is therefore also a test, and step 3 gives
+reference values to check it against.
 
 ## 1. Set up (once)
 
-Python 3.10 or newer. On Windows use Git Bash or WSL for the one shell script.
+You need git and Python 3.10 or newer. With conda (any OS):
 
-```bash
-git clone https://github.com/enfilade6500/cpoint && cd cpoint
-python -m venv .venv && source .venv/bin/activate
+```
+git clone https://github.com/enfilade6500/cpoint
+cd cpoint
+conda create -n cpoint python=3.10 -y
+conda activate cpoint
+```
+
+Without conda, on Linux or macOS: `python -m venv .venv && source .venv/bin/activate`.
+
+Then install PyTorch and the project:
+
+```
 pip install "torch<2.15" --index-url https://download.pytorch.org/whl/cu126
 pip install -e ".[dev]"
 ```
 
-The `<2.15` pin is for GTX 10-series cards: 2.14 is the last PyTorch with
+The first line matters on GTX 10-series cards. Plain `pip install torch`
+installs a build without support for them, and 2.14 is the last PyTorch with
 prebuilt wheels that support them. On a newer card any current PyTorch works.
 
 Check the GPU:
 
-```bash
+```
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0)); x=torch.randn(2000,2000,device='cuda'); print((x@x).sum().item())"
 ```
 
 It should print the version, `True`, the card's name and a number.
 
-## 2. Build the chorale dataset (once, under a minute)
+## 2. Build the chorale dataset (once, about a minute)
 
-```bash
-scripts/fetch_data.sh ~/cpoint-data A
-python scripts/parse_corpus.py ~/cpoint-data ~/cpoint-parsed --sources bach-370-chorales
-python scripts/build_dataset.py ~/cpoint-parsed ~/cpoint-datasets/chorales --sources bach-370-chorales
+```
+python scripts/fetch_data.py data/raw A
+python scripts/parse_corpus.py data/raw data/parsed --sources bach-370-chorales
+python scripts/build_dataset.py data/parsed data/datasets/chorales --sources bach-370-chorales
 ```
 
 Expected last lines: 370 pieces, 359 kept (11 exact duplicates dropped),
@@ -40,8 +56,8 @@ is measured on tunes the model has not seen.
 
 ## 3. Train
 
-```bash
-python -m cpoint.train --data ~/cpoint-datasets/chorales --out runs/chorales-small --config configs/small.json
+```
+python -m cpoint.train --data data/datasets/chorales --out runs/chorales-small --config configs/small.json
 ```
 
 * It prints the device, the parameter count (5.1M), then one line every 25
@@ -58,14 +74,14 @@ python -m cpoint.train --data ~/cpoint-datasets/chorales --out runs/chorales-sma
 
   The fingerprint confirms the data is identical to what was tested. The
   step-0 loss was measured on CPU; on the GPU it should agree to the digits
-  shown. If it does not, stop and send the output.
-* Stop it at any time with Ctrl-C. It saves a checkpoint and exits. To
-  continue, replace `--config ...` with `--resume` (the run remembers its
-  settings, and passing both is an error); it picks up exactly where it
-  stopped:
+  shown. If either differs, stop and send the output.
+* Stop it at any time with Ctrl-C. It saves a checkpoint and exits. It also
+  saves one every 10 minutes, so even a hard kill loses little. To continue,
+  replace `--config ...` with `--resume` (the run remembers its settings, and
+  passing both is an error):
 
-  ```bash
-  python -m cpoint.train --data ~/cpoint-datasets/chorales --out runs/chorales-small --resume
+  ```
+  python -m cpoint.train --data data/datasets/chorales --out runs/chorales-small --resume
   ```
 * The run directory holds `config.json`, `metrics.jsonl` (everything that was
   printed, as JSON lines), `ckpt_last.pt` and `ckpt_best.pt` (lowest
@@ -79,7 +95,7 @@ python -m cpoint.train --data ~/cpoint-datasets/chorales --out runs/chorales-sma
 
 ## 4. Generate and listen
 
-```bash
+```
 python -m cpoint.sample --ckpt runs/chorales-small/ckpt_best.pt --out runs/chorales-small/samples.jsonl --n 16 --min-bars 8 --max-bars 16
 python scripts/render_samples.py runs/chorales-small/samples.jsonl --out runs/chorales-small/samples
 ```
@@ -89,17 +105,17 @@ organ, one track per voice), the decoded score, a readable token dump, and
 `summary.tsv` with a few rule counts per sample.
 
 To continue a real chorale the model has never seen, give it the first bars
-of a test piece (`pieces.tsv` in the dataset directory lists the splits):
+of a test piece (`pieces.tsv` in the dataset folder lists the splits):
 
-```bash
-python scripts/make_prompt.py ~/cpoint-parsed/bach-370-chorales/kern/chor008.json.gz --bars 2 --out prompt.txt
-python -m cpoint.sample --ckpt runs/chorales-small/ckpt_best.pt --out runs/chorales-small/continuations.jsonl --n 8 --prefix-file prompt.txt --max-bars 16
+```
+python scripts/make_prompt.py data/parsed/bach-370-chorales/kern/chor008.json.gz --bars 2 --out runs/chorales-small/prompt.txt
+python -m cpoint.sample --ckpt runs/chorales-small/ckpt_best.pt --out runs/chorales-small/continuations.jsonl --n 8 --prefix-file runs/chorales-small/prompt.txt --max-bars 16
 ```
 
 ## 5. Evaluate
 
-```bash
-python scripts/evaluate_samples.py --samples runs/chorales-small/samples.jsonl --dataset ~/cpoint-datasets/chorales --parsed ~/cpoint-parsed --out runs/chorales-small/report.md
+```
+python scripts/evaluate_samples.py --samples runs/chorales-small/samples.jsonl --dataset data/datasets/chorales --parsed data/parsed --out runs/chorales-small/report.md
 ```
 
 The report says whether any sample copies a training piece, how the samples'
@@ -109,5 +125,5 @@ voices imitate each other. Definitions are in `docs/evaluation.md` and
 
 ## 6. What to send back
 
-From the run directory: `metrics.jsonl`, `config.json`, `samples.jsonl` and
-`report.md`. They are small text files. The checkpoints are not needed.
+From `runs/chorales-small`: `metrics.jsonl`, `config.json`, `samples.jsonl`
+and `report.md`. They are small text files. The checkpoints are not needed.

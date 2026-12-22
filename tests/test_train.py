@@ -550,6 +550,7 @@ def test_best_validation_loss_survives_a_resume(tmp_path, monkeypatch):
     assert read_jsonl(out / "metrics.jsonl")[-1]["best_val_loss"] == at_20["best_val_loss"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="sends POSIX signals; Windows cannot deliver them to a test")
 def test_sigint_stops_cleanly_and_resume_is_exact(tmp_path, monkeypatch, capsys):
     cfg = write_config(tmp_path)
     one, two = tmp_path / "one", tmp_path / "two"
@@ -580,6 +581,7 @@ def test_sigint_stops_cleanly_and_resume_is_exact(tmp_path, monkeypatch, capsys)
     assert curves(one) == curves(two)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="sends POSIX signals; Windows cannot deliver them to a test")
 def test_sigterm_in_a_real_process(tmp_path):
     cfg = write_config(tmp_path, total_steps=1_000_000, log_interval=5, eval_interval=1_000_000)
     out = tmp_path / "run"

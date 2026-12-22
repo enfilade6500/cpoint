@@ -26,6 +26,10 @@ from typing import List, Optional, Sequence
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from cpoint.util import replace_file, safe_console  # noqa: E402,F401
+
+safe_console()
+
 from cpoint import tokens  # noqa: E402
 from cpoint.score import Score  # noqa: E402
 

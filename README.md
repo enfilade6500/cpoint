@@ -36,10 +36,10 @@ kern scores --cpoint.kern--> Score --cpoint.tokens--> token ids --cpoint.train--
 
 Raw scores are not stored in this repository. `data/sources.tsv` lists the
 public source repositories and `data/sources.lock` pins the commit of each
-one. `scripts/fetch_data.sh DIR ABC` downloads them at those commits (tier A
-core Bach, B other Baroque, C Renaissance; about 950 MB in all, under a
-minute); `--update` moves to the current upstream versions and rewrites the
-lock.
+one. `python scripts/fetch_data.py data/raw ABC` downloads them at those
+commits (tier A core Bach, B other Baroque, C Renaissance; about 950 MB in
+all, under a minute); `--update` moves to the current upstream versions and
+rewrites the lock.
 
 All 2,358 kern files in the three tiers parse. As an independent check,
 verovio reads the same files and agrees on the onset and pitch of every note

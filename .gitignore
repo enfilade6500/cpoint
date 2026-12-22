@@ -6,6 +6,8 @@ venv/
 
 # raw scores, derived datasets and model outputs stay out of the repo
 /data/raw/
+/data/parsed/
+/data/datasets/
 /data/processed/
 /runs/
 /checkpoints/

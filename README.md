@@ -28,7 +28,7 @@ kern scores --cpoint.kern--> Score --cpoint.tokens--> token ids --cpoint.train--
 | [docs/training.md](docs/training.md) | Setting up, building the dataset, training, sampling, evaluating |
 | [docs/rules.md](docs/rules.md) | Exact definitions of the counterpoint statistics |
 | [docs/evaluation.md](docs/evaluation.md) | Memorization, imitation and rate-comparison metrics |
-| `src/cpoint/` | `score` (exact-time score model), `kern` (parser), `tokens`, `rules`, `model`, `data`, `train`, `sample`, `masks`, `midi`, `evalmetrics` |
+| `src/cpoint/` | `score` (exact-time score model), `kern` (parser), `tokens`, `rules`, `harmony`, `model`, `data`, `train`, `sample`, `masks`, `midi`, `evalmetrics` |
 | `scripts/` | Fetching and parsing the corpus, building datasets, rendering and evaluating samples, corpus diagnostics |
 | `configs/` | `small` (5.1M parameters, the first chorale run), `base` (26.4M), `cpu_demo`, `tiny` (tests) |
 

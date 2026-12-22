@@ -112,6 +112,31 @@ python scripts/make_prompt.py data/parsed/bach-370-chorales/kern/chor008.json.gz
 python -m cpoint.sample --ckpt runs/chorales-small/ckpt_best.pt --out runs/chorales-small/continuations.jsonl --n 8 --prefix-file runs/chorales-small/prompt.txt --max-bars 16
 ```
 
+### Sampling settings
+
+Two things change what comes out without retraining:
+
+* `--temperature` (default 1.0) and `--top-p` (default 0.95). Lower values make
+  the model choose its more confident notes: fewer wrong notes, less variety.
+* `--no-parallels` forbids parallel fifths, octaves and unisons between any
+  two voices while sampling.
+
+`--min-bars` and `--max-bars` bound the length. Between them the model ends
+the piece itself; a sample that reaches `--max-bars` is simply stopped there.
+The model reads at most 1,024 tokens, about 30 bars of chorale.
+
+To compare several settings in one go, with the same seeds for each:
+
+```
+python scripts/sweep_sampling.py --ckpt runs/chorales-small/ckpt_best.pt --dataset data/datasets/chorales --parsed data/parsed --out runs/chorales-small/sweep
+```
+
+It samples and renders each setting into `runs/chorales-small/sweep` and
+prints one row per setting under two rows for the real chorales, which are
+the target: parallels per piece, the share of time the voices form a chord,
+how much of the time is dissonant and how the dissonances are treated, and
+whether anything was copied. The table is also saved as `sweep.md`.
+
 ## 5. Evaluate
 
 ```

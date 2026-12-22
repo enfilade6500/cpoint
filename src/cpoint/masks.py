@@ -13,12 +13,15 @@ mask both allow it::
 ``max_bars(n, min_bars)``   at most ``n`` bars, at least ``min_bars``
 ``pitch_range(low, high)``  pitch limits, for all voices or per voice
 ``fixed_voices(n)``         the piece has ``n`` voices
+``no_parallels()``          no parallel perfect fifths, octaves or unisons
 ``combine(*masks)``         all of them at once
 
 Every mask is a :class:`Mask`. The masks read the state and never change it.
-Apart from two counters they keep no memory of earlier steps, so one mask
-object serves any number of ``generate`` calls, and a prefix may stop anywhere,
-also in the middle of a column. The arrays they return are read-only and may
+Apart from two counters they keep no memory of earlier steps (``no_parallels``
+remembers how the voices sounded when the current column began, and checks
+that the note is still about that column), so one mask object serves any
+number of ``generate`` calls, and a prefix may stop anywhere, also in the
+middle of a column. The arrays they return are read-only and may
 be shared between calls. ``max_bars`` is the one mask that reads the logits
 (see there); the others depend on the state alone.
 
@@ -43,7 +46,7 @@ import numpy as np
 from .tokens import (BAR, BEAT_BASE, EOS, HOLD, MAX_VOICES, NV_BASE, PITCH_BASE, PITCH_MAX, PITCH_MIN, REST,
                      SUB_BASE, TPQ, TSD_BASE, TSD_VALUES, TSN_BASE, VOCAB_SIZE)
 
-__all__ = ["Mask", "canonical", "max_bars", "pitch_range", "fixed_voices", "combine"]
+__all__ = ["Mask", "canonical", "max_bars", "pitch_range", "fixed_voices", "no_parallels", "combine"]
 
 #: Anything ``generate`` accepts as ``mask_fn``.
 MaskFn = Callable[[Any, Optional[np.ndarray]], Optional[np.ndarray]]
@@ -344,6 +347,81 @@ class _FixedVoices(Mask):
 def fixed_voices(n: int) -> Mask:
     """``NV_n`` is the only voice count allowed. No effect on a prefix that already states one."""
     return _FixedVoices(n)
+
+
+# --------------------------------------------------------------- no_parallels
+
+
+class _NoParallels(Mask):
+    """See :func:`no_parallels`."""
+
+    _PITCHES = np.arange(PITCH_MIN, PITCH_MAX + 1)
+
+    def __init__(self, fifths: bool, octaves: bool) -> None:
+        super().__init__()
+        self.fifths = bool(fifths)
+        self.octaves = bool(octaves)
+        self._before: Optional[List[Optional[int]]] = None   # the voices as they sounded before this column
+        self._owner: Any = None                                # the state that was noted of
+        self._at = -1                                          # its n_tokens at that moment
+
+    def reset(self) -> None:
+        super().reset()
+        self._before, self._owner, self._at = None, None, -1
+
+    def restrict(self, state: Any, allowed: np.ndarray, logits: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        v = state.voice
+        if v is None:
+            return None
+        if v == 0:
+            self._before, self._owner, self._at = list(state.pitches), state, state.n_tokens
+            return None
+        before = self._before
+        if before is None or state is not self._owner or state.n_tokens != self._at + v:
+            return None                       # the column did not begin under this mask (a prefix ended inside it)
+        q0 = before[v]
+        if q0 is None or q0 < 0:
+            return None                       # this voice was silent or unknown: there is no motion to judge
+        mask = None
+        for j in range(v):
+            p0, p1 = before[j], state.pitches[j]
+            if p0 is None or p0 < 0 or p1 is None or p1 < 0 or p1 == p0:
+                continue                      # the other voice rested, is unknown, or did not move
+            interval = abs(p0 - q0) % 12
+            if not ((interval == 7 and self.fifths) or (interval == 0 and self.octaves)):
+                continue
+            q1 = self._PITCHES
+            bad = (q1 != q0) & ((q1 > q0) == (p1 > p0)) & (np.abs(p1 - q1) % 12 == interval)
+            if bad.any():
+                if mask is None:
+                    mask = np.ones(VOCAB_SIZE, dtype=bool)
+                mask[PITCH_BASE:PITCH_BASE + len(q1)][bad] = False
+        return mask
+
+    def _describe(self) -> str:
+        if self.fifths and self.octaves:
+            return "no_parallels()"
+        return f"no_parallels(fifths={self.fifths}, octaves={self.octaves})"
+
+
+def no_parallels(fifths: bool = True, octaves: bool = True) -> Mask:
+    """No parallel perfect fifths, octaves or unisons between any two voices.
+
+    The test is the one :mod:`cpoint.rules` counts as ``parallel_fifths``,
+    ``parallel_octaves`` and ``parallel_unisons``: from one column to the next
+    both voices sound, both change pitch in the same direction, and the
+    distance between them is a perfect fifth (7 semitones modulo 12), or an
+    octave or unison (0 modulo 12), before and after. A voice may always hold,
+    rest, repeat its note or move anywhere else, so the mask never leaves the
+    grammar without a token. It decides a pair of voices when the lower-numbered
+    one of the two is already written in the column, which is always the case
+    for one of them. Parallels across a rest or around a short note are not
+    covered, nor is the first column after a prefix that ends inside it.
+
+    Bach's own chorales are not free of these (17 parallel fifths and 6 octaves
+    in 285 pieces), so the mask is slightly stricter than the style.
+    """
+    return _NoParallels(fifths, octaves)
 
 
 # -------------------------------------------------------------------- combine

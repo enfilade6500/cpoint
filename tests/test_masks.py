@@ -776,3 +776,111 @@ def test_masks_never_empty_the_choice_on_random_walks():
                 ids, _ = walk(rng, checked, max_len=400, prefix=(start,), by_kind=bool(i % 2), p_eos=0.02)
                 assert mask.relaxed == 0 and checked.steps == mask.calls
                 T.decode(ids)
+
+
+# ----------------------------------------------------------------- no_parallels
+def _rejections(score, mask):
+    """(time in quarters, voice) of every real token of the score that the mask forbids."""
+    ids = T.encode(score)
+    state, out = State(), set()
+    mask.reset()
+    for tok in ids:
+        m = mask(state, ZEROS)
+        if m is not None and not m[tok]:
+            out.add((F(state.time, T.TPQ), state.voice))
+        state.push(tok)
+    return out
+
+
+def _parallel_findings(score):
+    from cpoint import rules
+    kinds = ("parallel_fifths", "parallel_octaves", "parallel_unisons")
+    return {(f.time, max(f.voices)) for f in rules.check(score) if f.rule in kinds}
+
+
+def test_no_parallels_by_hand():
+    mask = M.no_parallels()
+    # G4 over C4 (a fifth); the top voice then moves up to A4
+    state = state_of("BOS NV_2 BAR TSN_4 TSD_4 BEAT_0 SUB_0 P_67 P_60 BEAT_1 SUB_0")
+    assert mask(state, ZEROS) is None                       # top voice: nothing to compare with yet
+    state.push(T.token_id("P_69"))
+    gone = removed(mask, state)
+    assert gone == {"P_62", "P_76", "P_88", "P_100"}        # a fifth from A4 again, reached by moving up
+    # the same with an octave: C5 over C4, top voice down to B4
+    state = state_of("BOS NV_2 BAR TSN_4 TSD_4 BEAT_0 SUB_0 P_72 P_60 BEAT_1 SUB_0")
+    mask(state, ZEROS)
+    state.push(T.token_id("P_71"))
+    assert removed(mask, state) == {"P_59", "P_47", "P_35", "P_23"}
+    # the top voice repeats its note, holds or rests: nothing is forbidden
+    for top in ("P_72", "HOLD", "REST"):
+        state = state_of("BOS NV_2 BAR TSN_4 TSD_4 BEAT_0 SUB_0 P_72 P_60 BEAT_1 SUB_0")
+        mask(state, ZEROS)
+        state.push(T.token_id(top))
+        assert removed(mask, state) == set()
+    assert removed(M.no_parallels(octaves=False), state_of("BOS NV_2 BAR TSN_4 TSD_4 BEAT_0 SUB_0 P_72")) == set()
+    assert str(M.no_parallels()) == "no_parallels()" and "fifths=False" in str(M.no_parallels(fifths=False))
+
+
+def test_no_parallels_forbids_exactly_what_the_rule_checker_counts():
+    crafted = [
+        make_score([[(67, 1), (69, 1), (71, 1), (72, 1)], [(60, 1), (62, 1), (64, 1), (65, 1)]]),      # fifths
+        make_score([[(72, 1), (74, 1), (76, 2)], [(60, 1), (62, 1), (64, 2)]]),                        # octaves
+        make_score([[(60, 1), (62, 1), (64, 2)], [(60, 1), (62, 1), (64, 2)]]),                        # unisons
+        make_score([[(67, 1), (69, 1), (67, 2)], [(64, 1), (65, 1), (64, 2)], [(60, 1), (62, 1), (60, 2)]]),
+        make_score([[(67, 1), (65, 1), (64, 2)], [(60, 1), (62, 1), (60, 2)]]),                        # contrary: fine
+        make_score([[(67, 2), (69, 2)], [(60, 1), (None, 1), (62, 2)]]),                               # across a rest
+    ]
+    rng = random.Random(5)
+
+    def prone(n_voices):
+        """Voices a fifth or an octave apart that walk by step in mixed note values: parallels are frequent."""
+        lines = []
+        for v in range(n_voices):
+            pitch, line, left = 76 - v * rng.choice([7, 12]), [], F(8)
+            while left > 0:
+                dur = min(left, rng.choice([F(1, 2), F(1), F(1), F(2)]))
+                pitch += rng.choice([-2, -1, 0, 1, 2])
+                line.append((None if rng.random() < 0.08 else pitch, dur))
+                left -= dur
+            lines.append(line)
+        return make_score(lines)
+
+    scores = crafted + [random_score(rng) for _ in range(100)] + [prone(rng.choice([2, 3, 4])) for _ in range(150)]
+    mask, total = M.no_parallels(), 0
+    for s in scores:
+        got, want = _rejections(s, mask), _parallel_findings(s)
+        assert got == want, T.describe(T.encode(s))
+        total += len(got)
+    assert _rejections(crafted[0], mask) == {(F(1), 1), (F(2), 1), (F(3), 1)}
+    assert _rejections(crafted[4], mask) == set() and _rejections(crafted[5], mask) == set()
+    assert total >= 30
+
+
+def test_no_parallels_survives_a_prefix_that_ends_inside_a_column():
+    mask = M.no_parallels()
+    mask(state_of("BOS NV_2 BAR TSN_4 TSD_4 BEAT_0 SUB_0 P_67 P_60 BEAT_1 SUB_0"), ZEROS)   # notes another piece
+    other = state_of("BOS NV_2 BAR TSN_4 TSD_4 BEAT_0 SUB_0 P_72 P_60 BEAT_1 SUB_0 P_74")   # begins inside a column
+    assert mask(other, ZEROS) is None
+
+
+@needs_torch
+def test_uniform_model_writes_no_parallels_under_the_mask():
+    from cpoint import rules
+    model = FixedLogits()
+    kinds = ("parallel_fifths", "parallel_octaves", "parallel_unisons")
+
+    def count(with_mask):
+        found = 0
+        for seed in range(40):
+            parts = [M.canonical(), M.max_bars(6, min_bars=4), M.fixed_voices(4), M.pitch_range(55, 67)]
+            if with_mask:
+                parts.append(M.no_parallels())
+            mask = M.combine(*parts)
+            ids = generate(model, [BOS], 900, mask_fn=mask, seed=seed)
+            assert mask.relaxed == 0
+            score = T.decode(ids)
+            found += sum(1 for f in rules.check(score) if f.rule in kinds)
+        return found
+
+    assert count(False) >= 20          # the test has something to catch
+    assert count(True) == 0

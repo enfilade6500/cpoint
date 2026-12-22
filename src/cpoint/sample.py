@@ -12,6 +12,7 @@ Command line, to write samples of a trained run to a file::
     python -m cpoint.sample --ckpt RUN/ckpt_best.pt --out RUN/samples.jsonl [--n 16]
            [--prefix 1 12 | --prefix-file FILE] [--max-new N] [--temperature 1.0] [--top-p 0.95]
            [--seed 0] [--device auto] [--no-canonical] [--max-bars N] [--min-bars N]
+           [--no-parallels]
 
 ``--prefix-file`` reads the prefix from a file of whitespace-separated token
 ids (``scripts/make_prompt.py`` writes one from the first bars of a piece).
@@ -196,7 +197,8 @@ def _is_cpoint_state(state: Any) -> bool:
     return isinstance(state, State)
 
 
-def _make_mask(canonical: bool, max_bars: Optional[int], min_bars: Optional[int]) -> Any:
+def _make_mask(canonical: bool, max_bars: Optional[int], min_bars: Optional[int],
+               no_parallels: bool = False) -> Any:
     """The ``mask_fn`` of the command line: a fresh ``cpoint.masks`` mask, or None if nothing was asked for."""
     from cpoint import masks  # imported late, like cpoint.tokens above
     parts = []
@@ -204,6 +206,8 @@ def _make_mask(canonical: bool, max_bars: Optional[int], min_bars: Optional[int]
         parts.append(masks.canonical())
     if max_bars is not None or min_bars is not None:
         parts.append(masks.max_bars(max_bars, min_bars))
+    if no_parallels:
+        parts.append(masks.no_parallels())
     return masks.combine(*parts) if parts else None
 
 
@@ -228,6 +232,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--no-canonical", dest="canonical", action="store_false", help="apply the grammar only")
     ap.add_argument("--max-bars", type=int, help="the piece ends within this many bars, the prefix's bars included")
     ap.add_argument("--min-bars", type=int, help="the piece does not end before it has this many bars")
+    ap.add_argument("--no-parallels", action="store_true",
+                    help="forbid parallel perfect fifths, octaves and unisons between any two voices")
     args = ap.parse_args(argv)
 
     if args.prefix is not None and args.prefix_file is not None:
@@ -260,8 +266,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"error: the prefix already has {prefix_bars} bars, --max-bars is {args.max_bars}", file=sys.stderr)
             return 2
     else:
-        if args.canonical or args.max_bars is not None or args.min_bars is not None:
-            print("error: --canonical, --max-bars and --min-bars need the grammar of cpoint.tokens", file=sys.stderr)
+        if args.canonical or args.max_bars is not None or args.min_bars is not None or args.no_parallels:
+            print("error: --canonical, --max-bars, --min-bars and --no-parallels need the grammar of cpoint.tokens",
+                  file=sys.stderr)
             return 2
         canonical = False
 
@@ -284,9 +291,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "index": i, "seed": args.seed + i, "temperature": args.temperature, "top_p": args.top_p,
                 "prefix": prefix, "ckpt_step": ckpt["step"],
                 "canonical": canonical, "max_bars": args.max_bars, "min_bars": args.min_bars,
+                "no_parallels": args.no_parallels,
                 "prefix_file": args.prefix_file,
             }
-            mask = _make_mask(canonical, args.max_bars, args.min_bars)
+            mask = _make_mask(canonical, args.max_bars, args.min_bars, args.no_parallels)
             started = time.perf_counter()
             try:
                 with warnings.catch_warnings():

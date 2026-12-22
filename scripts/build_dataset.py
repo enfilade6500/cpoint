@@ -16,10 +16,12 @@ OUT_DIR receives the layout described in docs/design.md section 7:
   pieces.tsv   one row per piece: split, split unit, tokens, transpositions, or why it was left out
 
 Leak control. Exact duplicates (same notes in every voice up to transposition)
-are dropped. Pieces whose top voice opens identically up to transposition
-(for example two harmonizations of one chorale tune) form one split unit and
-always land in the same split. Splits are assigned per source, by unit, from
-a seeded hash, so they do not change when other sources are added.
+are dropped. Pieces that share a melodic run anywhere in the compared voices
+(by default 12 consecutive interval-and-rhythm pairs of the top voice, up to
+transposition; for example two harmonizations of one chorale tune) are linked
+into one split unit, transitively, and always land in the same split. Splits
+are assigned per source, by unit, from a seeded hash, so they do not change
+when other sources are added.
 
 Augmentation. Training pieces are transposed to every semitone shift in the
 given range that keeps all pitches inside the vocabulary. Validation and test
@@ -55,12 +57,40 @@ def content_key(score):
     return sha(json.dumps(body))
 
 
-def melody_key(score, n=16):
-    """Opening of the top voice as (interval, inter-onset time) pairs; None if too short."""
-    notes = score.voices[0].notes[: n + 1]
-    if len(notes) < 9:
-        return None
-    return sha(json.dumps([(b.pitch - a.pitch, str(b.onset - a.onset)) for a, b in zip(notes, notes[1:])]))
+def melodic_ngrams(score, n, which):
+    """Hashes of every run of n (interval, inter-onset time) pairs in the chosen voices.
+
+    Runs with fewer than three distinct pairs (repeated notes, plain scales in
+    equal values) are skipped: they are shared by unrelated pieces.
+    """
+    out = set()
+    voices = score.voices[:1] if which == "top" else score.voices
+    for v in voices:
+        seq = [(b.pitch - a.pitch, b.onset - a.onset) for a, b in zip(v.notes, v.notes[1:])]
+        for i in range(len(seq) - n + 1):
+            gram = tuple(seq[i:i + n])
+            if len(set(gram)) >= 3:
+                out.add(hash(gram))
+    return out
+
+
+class Groups:
+    """Union-find over piece ids."""
+
+    def __init__(self):
+        self.parent = {}
+
+    def find(self, x):
+        self.parent.setdefault(x, x)
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[max(ra, rb)] = min(ra, rb)
 
 
 def transpose_ids(ids, shift):
@@ -85,6 +115,10 @@ def main():
     ap.add_argument("--min-voices", type=int, default=1)
     ap.add_argument("--max-voices", type=int, default=8)
     ap.add_argument("--exclude", nargs="*", default=[], help="skip pieces whose id contains any of these")
+    ap.add_argument("--link-ngram", type=int, default=12,
+                    help="pieces sharing a melodic run of this many (interval, inter-onset) pairs form one split unit")
+    ap.add_argument("--link-voices", choices=["top", "all"], default="top",
+                    help="which voices are compared when linking pieces into split units")
     args = ap.parse_args()
 
     pieces = []       # dicts: id, source, ids (np.int16) or None, reason
@@ -112,7 +146,7 @@ def main():
                 rec["reason"] = "untokenizable:" + str(exc).split(":")[0].split()[0]
                 continue
             rec["content"] = content_key(score)
-            rec["melody"] = melody_key(score)
+            rec["grams"] = melodic_ngrams(score, args.link_ngram, args.link_voices)
 
     # exact duplicates: keep the first by id
     seen = {}
@@ -123,15 +157,19 @@ def main():
         else:
             seen[rec["content"]] = rec["id"]
 
-    # split units: pieces sharing a top-voice opening stay together
+    # split units: pieces that share any melodic run of --link-ngram pairs stay together
     kept = [r for r in pieces if r["ids"] is not None]
-    by_melody = collections.defaultdict(list)
+    groups = Groups()
+    first_with = {}
+    for rec in sorted(kept, key=lambda r: r["id"]):
+        groups.find(rec["id"])
+        for g in rec.pop("grams"):
+            if g in first_with:
+                groups.union(rec["id"], first_with[g])
+            else:
+                first_with[g] = rec["id"]
     for rec in kept:
-        by_melody[rec["melody"] or "solo:" + rec["id"]].append(rec)
-    for members in by_melody.values():
-        unit = min(m["id"] for m in members)
-        for m in members:
-            m["unit"] = unit
+        rec["unit"] = groups.find(rec["id"])
 
     # per-source assignment by seeded hash of the unit
     for source in args.sources:
@@ -182,7 +220,8 @@ def main():
         "splits": {s: d["names"] for s, d in out.items()},
         "build": {"sources": args.sources, "val_frac": args.val_frac, "test_frac": args.test_frac,
                   "transpose": [lo, hi], "seed": args.seed, "min_voices": args.min_voices,
-                  "max_voices": args.max_voices, "exclude": args.exclude},
+                  "max_voices": args.max_voices, "exclude": args.exclude,
+                  "link_ngram": args.link_ngram, "link_voices": args.link_voices},
     }
     with open(os.path.join(args.out_dir, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=1)

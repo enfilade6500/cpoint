@@ -5,7 +5,6 @@
   "d_ff": 128,
   "dropout": 0.1,
   "context": 48,
-
   "batch_size": 16,
   "grad_accum": 1,
   "lr": 0.003,
@@ -16,12 +15,12 @@
   "beta1": 0.9,
   "beta2": 0.95,
   "grad_clip": 1.0,
-
   "log_interval": 10,
   "eval_interval": 20,
   "eval_batches": 2,
   "ckpt_minutes": 10,
   "seed": 0,
   "eval_seed": 1234,
-  "whole_piece_prob": 0.5
+  "whole_piece_prob": 0.5,
+  "opening_prob": 0.2
 }

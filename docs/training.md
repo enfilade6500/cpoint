@@ -34,7 +34,9 @@ python scripts/build_dataset.py ~/cpoint-parsed ~/cpoint-datasets/chorales --sou
 ```
 
 Expected last lines: 370 pieces, 359 kept (11 exact duplicates dropped),
-279 train, 44 validation, 36 test, about 1.6M training tokens.
+285 train, 38 validation, 36 test, about 1.65M training tokens. Settings of
+the same chorale tune always land in the same split, so the validation loss
+is measured on tunes the model has not seen.
 
 ## 3. Train
 

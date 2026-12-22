@@ -254,11 +254,32 @@ RULES: dict[str, str]                               # name -> one-line descripti
   int16) and `offsets` (int64, n+1), and `pieces.tsv` (split, split unit and
   reason for every piece left out). Training samples an excerpt with
   `tokens.excerpt` at a random bar and computes `tokens.features`; a piece
-  that fits the context whole is also used whole.
+  that fits the context is used whole with probability `whole_piece_prob`,
+  and one that does not fit starts at its first bar with probability
+  `opening_prob`.
 * `cpoint.sample.generate(model, prefix_ids, max_new, temperature, top_p, mask_fn=None)`
   always applies the grammar mask from `tokens.State`; `mask_fn` adds rule masks.
 
-## 8. Working rules
+## 8. Known limitations
+
+* Repeats and first and second endings are read straight through, so in the
+  three chorales that have them (253, 272, 333) the first ending is followed
+  directly by the second.
+* A short upbeat bar in the middle of a piece that is not the second half of
+  a split bar gets `offset` 0 (7 bars in 4 chorales).
+* A tie that crosses from one spine or sub-spine to another is not merged
+  (1 or 2 notes in 11 core files); the note is re-attacked.
+* Where a source gives alternative readings, the first is kept; whether that
+  is the musically intended one has not been checked against printed scores.
+* Excerpt sampling is not uniform over tokens: the end of a piece is covered
+  by more excerpt starts than its beginning, and long pieces are drawn in
+  proportion to their length. `whole_piece_prob` and `opening_prob`
+  counteract the first effect.
+* The dissonance labels have no harmonic analysis behind them; see the
+  weaknesses listed in `docs/rules.md`. "Other" is under 1% of dissonances
+  in the chorales, and several of those are mislabelled suspensions.
+
+## 9. Working rules
 
 * Python 3.10+ syntax only. Runtime dependencies: standard library and numpy;
   torch only in `model`, `train`, `sample`. `verovio` and `mido` are dev-only

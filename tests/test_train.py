@@ -746,3 +746,27 @@ def test_training_from_a_dataset_directory(dataset, tmp_path, monkeypatch, capsy
     monkeypatch.setitem(sys.modules, "cpoint.tokens", None)
     assert run("--data", root, "--out", tmp_path / "t", "--config", cfg) == 2
     assert "cpoint.tokens" in capsys.readouterr().err
+
+
+def test_opening_probability_for_pieces_that_do_not_fit(tmp_path):
+    long_piece = piece(30)                                              # 185 tokens, 30 bars; the context is 64
+    root = write_dataset(tmp_path / "d", {"train": [long_piece]})
+
+    def opening_fraction(prob, n=2000):
+        source = TokenFileSource(root, "train", tokens_module=FAKE_TOKENS, opening_prob=prob)
+        rng = np.random.default_rng(3)
+        return sum(int(source.sample(rng, 64)[0][0]) == BOS for _ in range(n)) / n
+
+    assert abs(opening_fraction(0.0) - 1 / 30) < 0.02                   # only when bar 0 is drawn
+    assert abs(opening_fraction(0.5) - (0.5 + 0.5 / 30)) < 0.04
+    assert opening_fraction(1.0) == 1.0
+    with pytest.raises(ValueError):
+        TokenFileSource(root, "train", opening_prob=-0.1)
+
+
+def test_max_steps_never_extends_the_schedule(tmp_path, capsys):
+    cfg = write_config(tmp_path, total_steps=6, eval_interval=3, warmup_steps=1, log_interval=3)
+    assert run("--synthetic", "--out", tmp_path / "run", "--config", cfg, "--max-steps", 50) == 0
+    out = capsys.readouterr().out
+    assert "stopped at step 6 (finished)" in out
+    assert load_checkpoint(str(tmp_path / "run" / "ckpt_last.pt"))["step"] == 6

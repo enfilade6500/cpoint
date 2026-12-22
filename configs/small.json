@@ -5,23 +5,22 @@
   "d_ff": 1024,
   "dropout": 0.1,
   "context": 1024,
-
   "batch_size": 16,
   "grad_accum": 1,
   "lr": 0.0003,
-  "min_lr": 0.00003,
+  "min_lr": 3e-05,
   "warmup_steps": 200,
   "total_steps": 10000,
   "weight_decay": 0.1,
   "beta1": 0.9,
   "beta2": 0.95,
   "grad_clip": 1.0,
-
   "log_interval": 25,
   "eval_interval": 250,
   "eval_batches": 8,
   "ckpt_minutes": 10,
   "seed": 0,
   "eval_seed": 1234,
-  "whole_piece_prob": 0.5
+  "whole_piece_prob": 0.5,
+  "opening_prob": 0.2
 }

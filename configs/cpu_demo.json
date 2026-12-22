@@ -21,5 +21,6 @@
   "ckpt_minutes": 5,
   "seed": 0,
   "eval_seed": 1234,
-  "whole_piece_prob": 0.5
+  "whole_piece_prob": 0.5,
+  "opening_prob": 0.2
 }

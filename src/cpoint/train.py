@@ -76,6 +76,7 @@ DEFAULTS: Dict[str, Any] = {
     "data": None,             # dataset directory (or pass --data)
     "synthetic": False,
     "whole_piece_prob": 0.5,  # see cpoint.data.TokenFileSource
+    "opening_prob": 0.2,      # see cpoint.data.TokenFileSource
 }
 
 # Changing one of these makes existing checkpoints of a run unusable.
@@ -187,7 +188,7 @@ def make_sources(cfg: Dict[str, Any]) -> Tuple[Source, Source]:
     if not cfg["data"]:
         raise TrainError("no data: pass --data DIR (a dataset directory) or --synthetic")
     try:
-        sources = [TokenFileSource(cfg["data"], split, cfg["whole_piece_prob"]) for split in ("train", "val")]
+        sources = [TokenFileSource(cfg["data"], split, cfg["whole_piece_prob"], opening_prob=cfg["opening_prob"]) for split in ("train", "val")]
     except (OSError, ValueError) as exc:
         raise TrainError(f"cannot use dataset {cfg['data']}: {exc}")
     for source in sources:
@@ -386,7 +387,8 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
         json.dump(cfg, fh, indent=2)
         fh.write("\n")
 
-    stop_step = cfg["total_steps"] if max_steps is None else int(max_steps)
+    # --max-steps can stop a run early; it never extends the schedule past total_steps
+    stop_step = cfg["total_steps"] if max_steps is None else min(int(max_steps), cfg["total_steps"])
     start_record = {
         "event": "start", "step": step, "resumed": bool(resume), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         "torch": str(torch.__version__), "python": platform.python_version(), "numpy": np.__version__,

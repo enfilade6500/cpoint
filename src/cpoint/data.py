@@ -123,18 +123,26 @@ class TokenFileSource(Source):
     Why ``whole_piece_prob``: with random bars alone, a piece that fits would
     be seen from its first bar only once in ``n_bars`` samples, so openings
     would be trained far less than endings.
+
+    A piece that does not fit is started from its first bar (a ``BOS``-headed
+    prefix of whole bars) with probability ``opening_prob``. Without it the
+    opening of a long piece, a fugue exposition for instance, would be drawn
+    only once in ``n_bars`` samples.
     """
 
     BAR_TRIES = 16
     SEQUENCE_TRIES = 64
 
     def __init__(self, data_dir: str, split: str, whole_piece_prob: float = 0.5,
-                 tokens_module: Any = None) -> None:
+                 tokens_module: Any = None, opening_prob: float = 0.2) -> None:
         if not 0.0 <= whole_piece_prob <= 1.0:
             raise ValueError("whole_piece_prob must be between 0 and 1")
+        if not 0.0 <= opening_prob <= 1.0:
+            raise ValueError("opening_prob must be between 0 and 1")
         self.data_dir = str(data_dir)
         self.split = split
         self.whole_piece_prob = float(whole_piece_prob)
+        self.opening_prob = float(opening_prob)
         self._tokens_module = tokens_module  # tests pass a stand-in; None means cpoint.tokens
 
         meta_path = os.path.join(self.data_dir, "meta.json")
@@ -204,8 +212,14 @@ class TokenFileSource(Source):
             # a uniformly random token position falls in a piece with probability ~ its length
             i = int(np.searchsorted(self.offsets[1:], rng.integers(0, self.n_tokens), side="right"))
             ids = self.sequence(i)
-            if len(ids) <= context and rng.random() < self.whole_piece_prob:
-                return self._finish(tk, ids, context, i)
+            if len(ids) <= context:
+                if rng.random() < self.whole_piece_prob:
+                    return self._finish(tk, ids, context, i)
+            elif self.opening_prob > 0.0 and rng.random() < self.opening_prob:
+                try:
+                    return self._finish(tk, tk.excerpt(ids, 0, context), context, i)
+                except ValueError:
+                    pass  # the first bar alone is longer than the context; fall through to a random bar
             if i not in self._n_bars:
                 self._n_bars[i] = len(tk.bar_starts(ids))
             for _ in range(self.BAR_TRIES if self._n_bars[i] else 0):

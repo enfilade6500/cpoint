@@ -17,11 +17,16 @@ OUT_DIR receives the layout described in docs/design.md section 7:
 
 Leak control. Exact duplicates (same notes in every voice up to transposition)
 are dropped. Pieces that share a melodic run anywhere in the compared voices
-(by default 12 consecutive interval-and-rhythm pairs of the top voice, up to
-transposition; for example two harmonizations of one chorale tune) are linked
-into one split unit, transitively, and always land in the same split. Splits
-are assigned per source, by unit, from a seeded hash, so they do not change
-when other sources are added.
+(by default 10 consecutive interval-and-rhythm pairs, or 12 consecutive
+intervals whatever the rhythm, in the top voice, up to transposition; for
+example two harmonizations of one chorale tune) are linked into one split
+unit, transitively. A unit always lands in one split as a whole, from a
+seeded hash, with the validation and test quotas kept per source.
+
+Quality control. Pieces the parser flagged as stored upside down or as
+rhythmically inconsistent, and pieces in which more than 5% of the notes are
+not on a voice's main line (keyboard textures that are not voice-separated),
+are left out; pieces.tsv says why.
 
 Augmentation. Training pieces are transposed to every semitone shift in the
 given range that keeps all pitches inside the vocabulary. Validation and test
@@ -57,20 +62,27 @@ def content_key(score):
     return sha(json.dumps(body))
 
 
-def melodic_ngrams(score, n, which):
-    """Hashes of every run of n (interval, inter-onset time) pairs in the chosen voices.
+def melodic_ngrams(score, n_rhythm, n_plain, which):
+    """Every melodic run of the chosen voices that links two pieces when shared.
 
-    Runs with fewer than three distinct pairs (repeated notes, plain scales in
-    equal values) are skipped: they are shared by unrelated pieces.
+    Two kinds: n_rhythm consecutive (interval, inter-onset time) pairs, and
+    n_plain consecutive intervals regardless of rhythm (0 turns a kind off).
+    The second catches settings of one tune whose note values differ. Runs
+    with fewer than three distinct elements (repeated notes, plain scales) are
+    skipped: unrelated pieces share them.
     """
     out = set()
     voices = score.voices[:1] if which == "top" else score.voices
     for v in voices:
-        seq = [(b.pitch - a.pitch, b.onset - a.onset) for a, b in zip(v.notes, v.notes[1:])]
-        for i in range(len(seq) - n + 1):
-            gram = tuple(seq[i:i + n])
-            if len(set(gram)) >= 3:
-                out.add(hash(gram))
+        pairs = [(b.pitch - a.pitch, b.onset - a.onset) for a, b in zip(v.notes, v.notes[1:])]
+        plain = [p[0] for p in pairs]
+        for kind, seq, n in (("r", pairs, n_rhythm), ("p", plain, n_plain)):
+            if n <= 0:
+                continue
+            for i in range(len(seq) - n + 1):
+                gram = tuple(seq[i:i + n])
+                if len(set(gram)) >= 3:
+                    out.add((kind,) + gram)
     return out
 
 
@@ -115,8 +127,14 @@ def main():
     ap.add_argument("--min-voices", type=int, default=1)
     ap.add_argument("--max-voices", type=int, default=8)
     ap.add_argument("--exclude", nargs="*", default=[], help="skip pieces whose id contains any of these")
-    ap.add_argument("--link-ngram", type=int, default=12,
+    ap.add_argument("--link-ngram", type=int, default=10,
                     help="pieces sharing a melodic run of this many (interval, inter-onset) pairs form one split unit")
+    ap.add_argument("--link-interval-ngram", type=int, default=12,
+                    help="the same for runs of intervals regardless of rhythm; 0 turns it off")
+    ap.add_argument("--skip-warnings", nargs="*", default=["voice_order_not_descending", "rhythm_inconsistent"],
+                    help="leave out pieces the parser flagged with any of these warnings")
+    ap.add_argument("--max-extras-share", type=float, default=0.05,
+                    help="leave out pieces in which more than this share of the notes is not on a voice's main line")
     ap.add_argument("--link-voices", choices=["top", "all"], default="top",
                     help="which voices are compared when linking pieces into split units")
     args = ap.parse_args()
@@ -140,13 +158,22 @@ def main():
             if not args.min_voices <= score.n_voices <= args.max_voices:
                 rec["reason"] = "voice_count"
                 continue
+            flagged = [w for w in score.meta.get("warnings", []) if w in args.skip_warnings]
+            if flagged:
+                rec["reason"] = "warning:" + flagged[0]
+                continue
+            main = sum(len(v.notes) for v in score.voices)
+            extra = sum(len(v.extras) for v in score.voices)
+            if main + extra and extra / (main + extra) > args.max_extras_share:
+                rec["reason"] = "extras_share"
+                continue
             try:
                 rec["ids"] = np.asarray(T.encode(score), dtype=np.int16)
             except T.Untokenizable as exc:
                 rec["reason"] = "untokenizable:" + str(exc).split(":")[0].split()[0]
                 continue
             rec["content"] = content_key(score)
-            rec["grams"] = melodic_ngrams(score, args.link_ngram, args.link_voices)
+            rec["grams"] = melodic_ngrams(score, args.link_ngram, args.link_interval_ngram, args.link_voices)
 
     # exact duplicates: keep the first by id
     seen = {}
@@ -171,17 +198,18 @@ def main():
     for rec in kept:
         rec["unit"] = groups.find(rec["id"])
 
-    # per-source assignment by seeded hash of the unit
+    # A unit lands in one split as a whole, even if its pieces come from several sources.
+    # Quotas are kept per source: a unit counts toward the source of its first piece.
+    units = collections.defaultdict(list)
+    for r in kept:
+        units[r["unit"]].append(r)
+    home = {r["id"]: r["source"] for r in kept}
     for source in args.sources:
-        mine = [r for r in kept if r["source"] == source]
-        units = collections.defaultdict(list)
-        for r in mine:
-            units[r["unit"]].append(r)
-        order = sorted(units, key=lambda u: sha(f"{args.seed}:{u}"))
-        n = len(mine)
+        mine = sorted((u for u in units if home[u] == source), key=lambda u: sha(f"{args.seed}:{u}"))
+        n = sum(len(units[u]) for u in mine)
         want_val, want_test = round(args.val_frac * n), round(args.test_frac * n)
         got_val = got_test = 0
-        for u in order:
+        for u in mine:
             if got_val < want_val:
                 split, got_val = "val", got_val + len(units[u])
             elif got_test < want_test:
@@ -221,7 +249,9 @@ def main():
         "build": {"sources": args.sources, "val_frac": args.val_frac, "test_frac": args.test_frac,
                   "transpose": [lo, hi], "seed": args.seed, "min_voices": args.min_voices,
                   "max_voices": args.max_voices, "exclude": args.exclude,
-                  "link_ngram": args.link_ngram, "link_voices": args.link_voices},
+                  "link_ngram": args.link_ngram, "link_interval_ngram": args.link_interval_ngram,
+                  "link_voices": args.link_voices, "skip_warnings": args.skip_warnings,
+                  "max_extras_share": args.max_extras_share},
     }
     with open(os.path.join(args.out_dir, "meta.json"), "w", encoding="utf-8") as fh:
         json.dump(meta, fh, indent=1)
@@ -236,7 +266,7 @@ def main():
     for source in args.sources:
         mine = [r for r in pieces if r["source"] == source]
         k = [r for r in mine if r["ids"] is not None]
-        why = collections.Counter(r["reason"].split(":")[0] + (":" + r["reason"].split(":")[1] if r["reason"].startswith("untok") else "")
+        why = collections.Counter(r["reason"] if r["reason"].startswith(("untok", "warning")) else r["reason"].split(":")[0]
                                   for r in mine if r["ids"] is None)
         c = collections.Counter(r["split"] for r in k)
         print(f"{source:24} {len(mine):>6} {len(k):>5} {c['train']:>6} {c['val']:>4} {c['test']:>5} "

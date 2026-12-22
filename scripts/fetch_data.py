@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Clone the score sources listed in data/sources.tsv, each at the commit pinned in data/sources.lock.
 
-Usage: python scripts/fetch_data.py DATA_DIR [TIERS] [--update]
+Usage: python scripts/fetch_data.py DATA_DIR [TIERS] [--sources NAME ...] [--update]
 
   DATA_DIR  where the raw sources go (one sub-directory per source)
   TIERS     which tiers to fetch, e.g. "A", "AB" (default), "ABC"
+  --sources fetch exactly these sources of data/sources.tsv, whatever their tier
   --update  take each source's current upstream head instead of the pinned
             commit, and record the new commits in data/sources.lock
 
@@ -69,6 +70,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data_dir")
     ap.add_argument("tiers", nargs="?", default="AB")
+    ap.add_argument("--sources", nargs="+", metavar="NAME")
     ap.add_argument("--update", action="store_true")
     args = ap.parse_args()
 
@@ -80,8 +82,13 @@ def main():
     locked = {name: (tier, url, sha) for name, tier, url, sha in read_rows(LOCK, 4)}
     fetched = {}
     cloned = present = moved = failed = 0
-    for name, tier, url in read_rows(SOURCES, 3):
-        if tier not in args.tiers:
+    rows = read_rows(SOURCES, 3)
+    if args.sources:
+        unknown = sorted(set(args.sources) - {name for name, _tier, _url in rows})
+        if unknown:
+            sys.exit(f"--sources: not in data/sources.tsv: {', '.join(unknown)}")
+    for name, tier, url in rows:
+        if (name not in args.sources) if args.sources else (tier not in args.tiers):
             continue
         dest = os.path.join(data_dir, name)
         if os.path.isdir(os.path.join(dest, ".git")):

@@ -707,7 +707,8 @@ def test_script_end_to_end(tmp_path):
     assert "longer run with a training piece than any held-out piece does: 2 of 4 (#0, #2)." in text
     assert "| ended with `EOS` | 2 of 4 evaluated samples |" in text
     assert "Samples whose prefix holds music (at least one complete column): 1 of 4" in text
-    assert "## 5. Samples not evaluated" in text and "not JSON" in text and "no list of integer token ids" in text
+    assert "## 6. Samples not evaluated" in text and "not JSON" in text and "no list of integer token ids" in text
+    assert "## 5. Chords and texture" in text and "moves of the lowest voice" in text
     with open(tsv, encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh, delimiter="\t"))
     assert [r["sample"] for r in rows] == ["#0", "#1", "#2", "#3", "line 5", "#5", "#6"]

@@ -1,6 +1,6 @@
 """Training loop.
 
-    python -m cpoint.train --data DATA --out RUN [--config cfg.json] [--resume]
+    python -m cpoint.train --data DATA --out RUN [--config cfg.json] [--resume] [--init-from CKPT]
                            [--device auto|cpu|cuda] [--max-steps N] [--max-hours H] [--synthetic]
 
 Files written to RUN:
@@ -21,6 +21,15 @@ do not promise bit-identical results.
 
 The learning rate is a pure function of the step and the configuration
 (``lr_at``), so the "schedule state" in a checkpoint is the step itself.
+
+``--init-from CKPT`` starts a *new* run from the weights of a checkpoint of
+another run (pretrain on a large dataset, then fine-tune on a small one). Only
+the weights are taken: the optimizer, the step count, the schedule and the
+best validation loss start fresh, from this run's configuration and data. The
+model settings (``MODEL_KEYS``) must equal those of the checkpoint. The first
+record, at step 0, is then the loss of the starting weights on this run's
+validation set. ``--resume`` never looks at ``--init-from`` again: it
+continues from the run's own checkpoint.
 """
 from __future__ import annotations
 
@@ -78,6 +87,8 @@ DEFAULTS: Dict[str, Any] = {
     "synthetic": False,
     "whole_piece_prob": 0.5,  # see cpoint.data.TokenFileSource
     "opening_prob": 0.2,      # see cpoint.data.TokenFileSource
+    # warm start
+    "init_from": None,        # checkpoint whose weights a new run starts from (or pass --init-from)
 }
 
 # Changing one of these makes existing checkpoints of a run unusable.
@@ -321,18 +332,21 @@ class StopFlag:
 
 def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False, device_arg: str = "auto",
           max_steps: Optional[int] = None, max_hours: Optional[float] = None,
-          data: Optional[str] = None, synthetic: Optional[bool] = None) -> Dict[str, Any]:
+          data: Optional[str] = None, synthetic: Optional[bool] = None,
+          init_from: Optional[str] = None) -> Dict[str, Any]:
     """Run or continue the run in ``out_dir``; returns a short summary."""
     last_path = os.path.join(out_dir, "ckpt_last.pt")
     best_path = os.path.join(out_dir, "ckpt_best.pt")
     config_out = os.path.join(out_dir, "config.json")
     metrics_path = os.path.join(out_dir, "metrics.jsonl")
-    overrides = {"data": data, "synthetic": synthetic}
+    overrides = {"data": data, "synthetic": synthetic, "init_from": init_from}
 
-    ckpt = None
+    ckpt = init = None
     if resume:
         if config_path is not None:
             raise TrainError("--resume continues with RUN/config.json; do not pass --config as well")
+        if init_from is not None:
+            raise TrainError("--resume continues the run from its own checkpoint; --init-from only starts a new run")
         if not os.path.isfile(last_path):
             raise TrainError(f"--resume: {last_path} does not exist")
         ckpt = load_checkpoint(last_path)
@@ -350,6 +364,16 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
         if os.path.exists(last_path):
             raise TrainError(f"{out_dir} already holds a run; continue it with --resume or choose another --out")
         cfg = load_config(config_path, overrides)
+        if cfg["init_from"]:
+            if not os.path.isfile(cfg["init_from"]):
+                raise TrainError(f"--init-from: {cfg['init_from']} does not exist")
+            init = load_checkpoint(cfg["init_from"])
+            for key in MODEL_KEYS:
+                if cfg[key] != init["config"].get(key):
+                    raise TrainError(
+                        f"--init-from {cfg['init_from']}: that model was trained with {key}={init['config'].get(key)!r} "
+                        f"but this run's configuration says {cfg[key]!r}; the weights would not fit. "
+                        f"Use a configuration with the same model settings ({', '.join(MODEL_KEYS)}).")
 
     device = pick_device(device_arg)
     train_source, val_source = make_sources(cfg)
@@ -381,7 +405,11 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
         step, best_val = ckpt["step"], ckpt["best_val_loss"]
         elapsed_before, tokens_seen, window = ckpt["elapsed_sec"], ckpt["tokens_seen"], dict(ckpt["window"])
         restore_rng(ckpt["rng"], data_rng, device)
-    del ckpt
+    init_note = None
+    if init is not None:
+        model.load_state_dict(init["model"])
+        init_note = {"path": cfg["init_from"], "step": init["step"], "best_val_loss": init["best_val_loss"]}
+    del ckpt, init
 
     os.makedirs(out_dir, exist_ok=True)
     with open(config_out, "w", encoding="utf-8") as fh:
@@ -398,6 +426,8 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
         "eval_excerpts": len(eval_samples), "eval_tokens": eval_tokens, "eval_fingerprint": fingerprint(eval_samples),
         "max_steps": max_steps, "max_hours": max_hours, "config": cfg,
     }
+    if init_note is not None:
+        start_record["init_from"] = init_note
     append_record(metrics_path, start_record)
     print("cpoint.train")
     for key in ("torch", "python", "numpy", "device"):
@@ -407,6 +437,9 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
     print(f"  {'val data':10} {start_record['val_data']}")
     print(f"  {'eval set':10} {len(eval_samples)} excerpts, {eval_tokens:,} tokens, fingerprint "
           f"{start_record['eval_fingerprint']}")
+    if init_note is not None:
+        print(f"  {'weights':10} from {init_note['path']} (step {init_note['step']} of that run, "
+              f"best validation loss there {init_note['best_val_loss']:.4f})")
     print(f"  {'run':10} {out_dir}: " + (f"resuming at step {step}" if resume else "new run")
           + f", stopping at step {stop_step} of {cfg['total_steps']}"
           + (f" or after {max_hours} h" if max_hours is not None else ""))
@@ -449,7 +482,7 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
             old_handlers[sig] = signal.signal(sig, flag)
 
     try:
-        if step == 0 and not resume:   # the untrained model: about ln(vocab_size) if all is well
+        if step == 0 and not resume:   # an untrained model: about ln(vocab_size); with --init-from: the starting weights
             best_val = evaluate(model, eval_batches, device)
             log({"event": "log", "step": 0, "val_loss": best_val, "best_val_loss": best_val,
                  "elapsed_sec": round(elapsed(), 3)})
@@ -551,6 +584,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--out", required=True, help="run directory")
     ap.add_argument("--config", help="JSON file with settings; anything missing takes its default")
     ap.add_argument("--resume", action="store_true", help="continue the run in --out from ckpt_last.pt")
+    ap.add_argument("--init-from", metavar="CKPT",
+                    help="start a new run from the weights of this checkpoint of another run (fine-tuning)")
     ap.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     ap.add_argument("--max-steps", type=int, help="stop when this many steps are done (the schedule is unchanged)")
     ap.add_argument("--max-hours", type=float, help="stop after this many hours (the schedule is unchanged)")
@@ -558,7 +593,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     try:
         train(args.out, args.config, args.resume, args.device, args.max_steps, args.max_hours,
-              args.data, args.synthetic)
+              args.data, args.synthetic, args.init_from)
     except TrainError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -34,14 +34,33 @@ COLUMNS = ["source", "path", "piece_id", "status", "error", "n_voices", "notes",
            "duration_quarters", "fits_lattice_48", "meters", "pickup", "unresolved_ties", "warnings"]
 
 
+def is_link_stub(path):
+    """True for what git leaves on Windows in place of a symlink: a small file holding nothing but the target path."""
+    try:
+        if os.path.getsize(path) > 1024:
+            return False
+        with open(path, "rb") as fh:
+            text = fh.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        return False
+    return bool(text) and not any(c.isspace() for c in text) and text.lower().endswith(".krn")
+
+
 def kern_files(root):
-    """Relative paths of the .krn files below root, sorted, without symlinks and .git."""
+    """Relative paths of the .krn files below root, sorted, without symlinks and .git.
+
+    A symlink is a second name for a file that is parsed under its own name
+    anyway. Where git could not create symlinks (Windows) it writes a stub
+    file with the target path instead; those are skipped too, so every
+    platform parses the same set of files.
+    """
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d != ".git" and not os.path.islink(os.path.join(dirpath, d)))
         for fn in sorted(filenames):
             path = os.path.join(dirpath, fn)
-            if fn.lower().endswith(".krn") and not os.path.islink(path) and os.path.isfile(path):
+            if (fn.lower().endswith(".krn") and not os.path.islink(path) and os.path.isfile(path)
+                    and not is_link_stub(path)):
                 found.append(os.path.relpath(path, root))
     return sorted(found)
 

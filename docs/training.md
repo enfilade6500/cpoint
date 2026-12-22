@@ -5,9 +5,10 @@ the `cpoint` folder. All paths are inside that folder (`data/`, `runs/`) and
 are ignored by git.
 
 What has been tested: the whole path on Linux, on CPU, with Python 3.10 and
-PyTorch 2.14 and with Python 3.13 and PyTorch 2.16. What has not: Windows, and
-any GPU. The first GPU run is therefore also a test, and step 3 gives
-reference values to check it against.
+PyTorch 2.14 and with Python 3.13 and PyTorch 2.16; and steps 1 to 5 on
+Windows with conda, Python 3.10, PyTorch 2.14 and a GTX 1080 Ti, where every
+reference value of step 3 matched. Section 6 (pretraining) has been run on
+Linux and CPU only, at reduced size.
 
 ## 1. Set up (once)
 
@@ -89,6 +90,8 @@ python -m cpoint.train --data data/datasets/chorales --out runs/chorales-small -
 * The schedule is 10,000 steps. With 285 training pieces the model will start
   to overfit well before that: training loss keeps falling while validation
   loss turns upward. That is expected, and `ckpt_best.pt` is the one to use.
+  On a GTX 1080 Ti the run takes 31 minutes at about 1.8 GB of GPU memory; the
+  best validation loss was 0.7988, at step 2,750.
 * `configs/cpu_demo.json` is a 0.9M-parameter model that trains in about ten
   minutes on a laptop CPU, for trying the pipeline without a GPU. It reaches a
   validation loss of about 1.40 and writes clumsy chorales.
@@ -133,9 +136,19 @@ python scripts/sweep_sampling.py --ckpt runs/chorales-small/ckpt_best.pt --datas
 
 It samples and renders each setting into `runs/chorales-small/sweep` and
 prints one row per setting under two rows for the real chorales, which are
-the target: parallels per piece, the share of time the voices form a chord,
-how much of the time is dissonant and how the dissonances are treated, and
-whether anything was copied. The table is also saved as `sweep.md`.
+the target. The table is also saved as `sweep.md`. Its columns come in two
+groups, and both matter:
+
+* how often notes are wrong: parallels per piece, the share of time the voices
+  form a chord, how much of the time is dissonant and how the dissonances are
+  treated;
+* how plain the texture is: how often one voice moves alone and how often that
+  voice is the bass, how many short notes the tune has, how often the inner
+  voices repeat a note, and in how many pieces an upper voice sits on one
+  pitch for more than half of the piece.
+
+Lower temperature trades the first kind of fault for the second. Add `--reuse`
+to tabulate sample files that are already there instead of sampling again.
 
 ## 5. Evaluate
 
@@ -148,7 +161,96 @@ voice-leading and dissonance rates compare with Bach's own, and how much the
 voices imitate each other. Definitions are in `docs/evaluation.md` and
 `docs/rules.md`.
 
-## 6. What to send back
+## 6. Pretrain on more music, then fine-tune
+
+The chorales alone are 137,000 tokens of music. The model of step 3 has
+learned what they can teach it after 2,750 steps, and its samples show the
+gap: sampled freely they have wrong notes, sampled cautiously they are plain.
+The remedy to try first is more music: train on everything that is
+voice-separated, then continue on the chorales alone.
+
+Fetch and parse the other sources (once; about 50 MB and a few minutes):
+
+```
+python scripts/fetch_data.py data/raw --sources corelli-kern vivaldi-musedata jrp-scores
+python scripts/parse_corpus.py data/raw data/parsed
+```
+
+Build the pretraining set (under a minute):
+
+```
+python scripts/build_dataset.py data/parsed data/datasets/pretrain --sources bach-370-chorales bach-wtc bach-inventions bach-art-of-fugue bach-musical-offering organ-fugues corelli-kern vivaldi-musedata jrp-scores --pin data/datasets/chorales --split-by piece --drop-doubling 0.6 --min-voices 2 --test-frac 0 --keys jrp-scores=4
+```
+
+What the options do:
+
+* `--pin data/datasets/chorales`: every chorale keeps the split it has in the
+  chorale dataset, and any other piece that contains a run of a held-out
+  chorale's tune is left out. Nothing the chorale validation set measures is
+  seen in pretraining.
+* `--split-by piece`: in a corpus this large the tune-sharing links of step 2
+  chain most pieces into one unit, so every other piece is split on its own.
+* `--drop-doubling 0.6`: Corelli's sonatas carry two bass parts that play the
+  same notes. Left in, they would teach the model parallel unisons and
+  octaves. The copy is removed.
+* `--keys jrp-scores=4`: the Renaissance corpus is 78% of the tokens. Giving
+  its pieces 4 transpositions instead of 12 brings it down to 55%.
+
+Expected last lines:
+
+```
+train sequences  11884  tokens 22,124,724
+val   sequences    193  tokens    453,490
+test  sequences     36  tokens     17,426
+```
+
+That is 1,677 training pieces, 3.9M tokens before transposition, 29 times
+the chorales. Pretrain (about 1.5 hours on a GTX 1080 Ti, estimated from the
+run of step 3; stop and `--resume` work as before):
+
+```
+python -m cpoint.train --data data/datasets/pretrain --out runs/pretrain-small --config configs/pretrain_small.json
+```
+
+Reference values at the start:
+
+```
+model      5,075,456 parameters
+eval set   128 excerpts, 108,551 tokens, fingerprint 0c38df9cc735
+step      0/30000 | val 5.3369
+```
+
+Then fine-tune on the chorales, starting from the pretrained weights (about
+10 minutes):
+
+```
+python -m cpoint.train --data data/datasets/chorales --out runs/chorales-ft --config configs/finetune_small.json --init-from runs/pretrain-small/ckpt_best.pt
+```
+
+* `--init-from` takes the weights of the checkpoint and nothing else: step
+  count, schedule and optimizer start fresh.
+* The banner must show the eval set of step 3 again (`128 excerpts, 55,575
+  tokens, fingerprint 2c4b025823b5`). The validation losses of this run and of
+  step 3 are then measured on the same excerpts, and the number to beat is
+  0.7988.
+* The `step 0` line is the pretrained model on the chorale validation set
+  before any fine-tuning.
+* The validation loss is printed every 100 steps. It will bottom out early;
+  `ckpt_best.pt` is the one to use.
+
+Sample from the result as in step 4, with `runs/chorales-ft` in place of
+`runs/chorales-small`:
+
+```
+python scripts/sweep_sampling.py --ckpt runs/chorales-ft/ckpt_best.pt --dataset data/datasets/chorales --parsed data/parsed --out runs/chorales-ft/sweep
+```
+
+Whether pretraining helps is the open question this run answers; it has not
+been tried at this size.
+
+## 7. What to send back
 
 From `runs/chorales-small`: `metrics.jsonl`, `config.json`, `samples.jsonl`
-and `report.md`. They are small text files. The checkpoints are not needed.
+and `report.md`. After section 6: `metrics.jsonl` of `runs/pretrain-small`
+and `runs/chorales-ft`, and `runs/chorales-ft/sweep/sweep.md`. They are small
+text files. The checkpoints are not needed.

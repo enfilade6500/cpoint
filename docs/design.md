@@ -247,6 +247,12 @@ RULES: dict[str, str]                               # name -> one-line descripti
   writes `RUN/config.json`, `RUN/metrics.jsonl`, `RUN/ckpt_last.pt`,
   `RUN/ckpt_best.pt`. It checkpoints on a timer and resumes exactly, so a run
   can be stopped and restarted at any point.
+* `--init-from CKPT` starts a new run from the weights of another run's
+  checkpoint (pretrain, then fine-tune). Only the weights are taken; the
+  model settings must be equal. The validation set of a run depends on its
+  dataset, `context`, `batch_size`, `eval_batches` and `eval_seed` only, so
+  two runs that agree on those report comparable validation losses whatever
+  their starting weights.
 * Dataset directory, written by `scripts/build_dataset.py`: `meta.json`
   (`vocab_size`, `feature_sizes`, `pad_id`, `splits` mapping each split to
   its list of sequence names, `build` settings) plus `train.npz`, `val.npz`,
@@ -257,6 +263,22 @@ RULES: dict[str, str]                               # name -> one-line descripti
   that fits the context is used whole with probability `whole_piece_prob`,
   and one that does not fit starts at its first bar with probability
   `opening_prob`.
+* Splits. A small corpus of short pieces that share tunes (the chorales) is
+  split by *units*: pieces that share a melodic run are linked, transitively,
+  and a unit never straddles two splits. In a large mixed corpus those runs
+  coincide by chance and chain most pieces into one unit, so such a corpus is
+  split piece by piece (`--split-by piece`). A dataset built with
+  `--pin OTHER` respects the splits of `OTHER`: pinned pieces keep their
+  split, and an unpinned piece that contains, in any voice, a run of a
+  held-out pinned piece is left out. That is what makes a pretraining set
+  safe for a fine-tuning set built earlier.
+* Doubled parts. Ensemble sources carry parts that copy another part
+  (Corelli's two continuo parts). `--drop-doubling SHARE` removes the smaller
+  voice of any pair that shares at least `SHARE` of its notes (onset,
+  duration, pitch class). Without it such pieces teach parallel unisons and
+  octaves. Sources in which doublings come and go inside a movement
+  (Vivaldi's op. 6 concertos: after the removal 2.7% of the motions are still
+  parallel octaves) are not used.
 * `cpoint.sample.generate(model, prefix_ids, max_new, temperature, top_p, mask_fn=None)`
   always applies the grammar mask from `tokens.State`; `mask_fn` adds rule masks.
 
@@ -278,6 +300,19 @@ RULES: dict[str, str]                               # name -> one-line descripti
 * The dissonance labels have no harmonic analysis behind them; see the
   weaknesses listed in `docs/rules.md`. "Other" is under 1% of dissonances
   in the chorales, and several of those are mislabelled suspensions.
+* Fermatas are parsed (`Note.fermata`) but not tokenized, so the model is not
+  told where chorale phrases end and the MIDI files do not hold those notes
+  longer.
+* Seven organ fugues are stored bottom voice first and are left out
+  (`voice_order_not_descending`) instead of being turned over.
+* With `--split-by piece` two versions or movements of one work can land on
+  both sides of the split, so the validation loss of a pretraining run is a
+  training monitor, not a clean measure. The pinned datasets are not
+  affected.
+* The check that protects a pinned dataset compares melodic runs of the
+  lengths that dataset was built with. In the pretraining set built for the
+  chorales it leaves out 119 Renaissance pieces, nearly all for a chance
+  match of twelve stepwise intervals; that costs data, not correctness.
 
 ## 9. Working rules
 

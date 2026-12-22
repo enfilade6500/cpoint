@@ -8,11 +8,19 @@ three-voice invention-style counterpoint, then fugue expositions.
 
 ## Status
 
-The pipeline runs end to end and has been rehearsed on CPU: scores are parsed
-with exact timing, tokenized, split without leaks, trained on, sampled from,
-rendered to MIDI and evaluated. No model has been trained on a GPU yet.
+The pipeline runs end to end: scores are parsed with exact timing, tokenized,
+split without leaks, trained on, sampled from, rendered to MIDI and evaluated.
 
-To train the first model, follow [docs/training.md](docs/training.md).
+The first model (5.1M parameters, the 285 training chorales, 31 minutes on a
+GTX 1080 Ti) reached a validation loss of 0.80 after 2,750 steps and then
+overfit. Its samples stay in key, copy nothing and sound like chorales, but
+the voices are not coordinated well enough: they form a chord 76% of the time
+against Bach's 87%, and have about nine parallel fifths or octaves per piece
+against Bach's one in twelve pieces. A lower sampling temperature does not
+repair that; it makes the texture plain instead (block chords over a walking
+bass). The next step is pretraining on all the voice-separated music, then
+fine-tuning on the chorales: section 6 of
+[docs/training.md](docs/training.md). Whether it helps is not known yet.
 
 ## How it fits together
 
@@ -28,9 +36,9 @@ kern scores --cpoint.kern--> Score --cpoint.tokens--> token ids --cpoint.train--
 | [docs/training.md](docs/training.md) | Setting up, building the dataset, training, sampling, evaluating |
 | [docs/rules.md](docs/rules.md) | Exact definitions of the counterpoint statistics |
 | [docs/evaluation.md](docs/evaluation.md) | Memorization, imitation and rate-comparison metrics |
-| `src/cpoint/` | `score` (exact-time score model), `kern` (parser), `tokens`, `rules`, `harmony`, `model`, `data`, `train`, `sample`, `masks`, `midi`, `evalmetrics` |
+| `src/cpoint/` | `score` (exact-time score model), `kern` (parser), `tokens`, `rules`, `harmony`, `texture`, `model`, `data`, `train`, `sample`, `masks`, `midi`, `evalmetrics` |
 | `scripts/` | Fetching and parsing the corpus, building datasets, rendering and evaluating samples, corpus diagnostics |
-| `configs/` | `small` (5.1M parameters, the first chorale run), `base` (26.4M), `cpu_demo`, `tiny` (tests) |
+| `configs/` | `small` (5.1M parameters, the first chorale run), `pretrain_small` and `finetune_small` (the same model in two stages), `base` (26.4M), `cpu_demo`, `tiny` (tests) |
 
 ## Data
 
@@ -38,8 +46,8 @@ Raw scores are not stored in this repository. `data/sources.tsv` lists the
 public source repositories and `data/sources.lock` pins the commit of each
 one. `python scripts/fetch_data.py data/raw ABC` downloads them at those
 commits (tier A core Bach, B other Baroque, C Renaissance; about 950 MB in
-all, under a minute); `--update` moves to the current upstream versions and
-rewrites the lock.
+all, under a minute); `--sources NAME ...` fetches single sources, and
+`--update` moves to the current upstream versions and rewrites the lock.
 
 All 2,358 kern files in the three tiers parse. As an independent check,
 verovio reads the same files and agrees on the onset and pitch of every note

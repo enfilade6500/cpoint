@@ -364,8 +364,10 @@ last until there, so its length and its last bar say nothing about the model.
   sample on which a metric raised an error (status `failed`).
 * The report has the headline first (copying, rule rates, imitation), then
   1 memorization (held-out distribution, per-sample table), 2 imitation,
-  3 rule rates (headline rates, other rates), 4 shape, 5 samples not
-  evaluated. Per-sample tables show the `--top` highest rows.
+  3 rule rates (headline rates, other rates), 4 shape, 5 chords and
+  texture (`cpoint.harmony`, `cpoint.texture`; definitions in the docstrings
+  of those modules), 6 samples not evaluated. Per-sample tables show the
+  `--top` highest rows.
 * Memorization is scored on the generated part (2.5). Imitation, rule rates
   and shape describe the whole sample, a prefix included.
 * `--tsv` writes one row per record: status, tokens, prefix columns, the

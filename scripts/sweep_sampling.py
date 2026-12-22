@@ -21,11 +21,22 @@ table goes to the screen, to DIR/sweep.tsv and to DIR/sweep.md. Its columns:
   diss time   share of voice-pair time that is dissonant
   unexpl.     share of dissonances that fit no pattern (passing, neighbour, suspension ...)
   by leap     share of dissonances left by leap
-  steps       share of melodic intervals that are steps
+  lone moves  share of the instants with a new note at which only one voice moves (cpoint.texture)
+  in bass     share of those lone moves made by the lowest voice
+  top 8ths    share of the top voice's notes that last an eighth or less
+  repeats     share of the inner voices' melodic intervals that are repeated notes
+  drones      pieces in which an upper voice spends more than half of the piece on one pitch
   copied      samples that share a longer all-voices run with a training piece than any held-out piece does
   openings    distinct soprano openings among the samples (variety)
 
 The first two rows are the real chorales, training and held-out: the target.
+The columns from "parallels" to "by leap" say how often notes are wrong; the
+five after them say how plain the texture is. Lower temperature trades the
+first kind of fault for the second, so read both.
+
+With --reuse, sample files that are already in DIR are measured again instead
+of being sampled again: the way to get a new table after an update of this
+script, in seconds and without a GPU.
 """
 import argparse
 import csv
@@ -43,11 +54,12 @@ from cpoint import tokens as T  # noqa: E402
 from cpoint.evalmetrics import MemorizationIndex  # noqa: E402
 from cpoint.harmony import chord_profile, chord_rates  # noqa: E402
 from cpoint.score import Score  # noqa: E402
+from cpoint.texture import texture_profile, texture_rates  # noqa: E402
 from cpoint.util import safe_console  # noqa: E402
 
 DEFAULT_SETTINGS = ["1.0:0.95", "0.9:0.95", "0.8:0.9", "0.7:0.9", "1.0:0.95:np", "0.8:0.9:np"]
 COLUMNS = ["setting", "pieces", "ended", "bars", "parallels", "chords", "chords on beat", "diss time", "unexpl.",
-           "by leap", "steps", "copied", "openings"]
+           "by leap", "lone moves", "in bass", "top 8ths", "repeats", "drones", "copied", "openings"]
 
 
 def parse_setting(text):
@@ -75,6 +87,8 @@ def measure(scores, index=None, held_out_max=None, ended=None):
     profiles = [rules.profile(s) for s in scores]
     pooled, rate = rules.pool(profiles), rules.rates(profiles)
     chords = chord_rates([chord_profile(s) for s in scores])
+    textures = [texture_profile(s) for s in scores]
+    texture = texture_rates(textures)
     parallels = (pooled["parallel_fifths"] + pooled["parallel_octaves"] + pooled["parallel_unisons"]) / n
     if index is None:
         copied = "-"
@@ -87,7 +101,9 @@ def measure(scores, index=None, held_out_max=None, ended=None):
     return [str(n), "-" if ended is None else f"{ended}/{n}", f"{statistics.median(len(s.bars) for s in scores):g}",
             f"{parallels:.2f}", pct(chords["chord_share"]), pct(chords["chord_share_on_beat"]),
             pct(rate["dissonant_pair_time_share"]), pct(rate["diss_other_share"]),
-            pct(rate["dissonances_left_by_leap_share"]), pct(rate["melodic_steps_share"]), copied,
+            pct(rate["dissonances_left_by_leap_share"]), pct(texture["lone_move_share"]),
+            pct(texture["lone_moves_in_bass"]), pct(texture["top_short_share"]), pct(texture["inner_repeat_share"]),
+            f"{sum(t['static_pieces'] for t in textures)}/{n}", copied,
             f"{len({opening(s) for s in scores})}/{n}"]
 
 

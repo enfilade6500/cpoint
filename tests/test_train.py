@@ -194,13 +194,25 @@ def test_config_defaults_file_and_overrides(tmp_path):
         load_config(str(bad))
 
 
-@pytest.mark.parametrize("name", ["tiny", "small", "base"])
+@pytest.mark.parametrize("name", ["tiny", "cpu_demo", "small", "base", "pretrain_small", "finetune_small"])
 def test_shipped_configs_load(name):
     cfg = load_config(os.path.join(REPO, "configs", name + ".json"))
     assert cfg["vocab_size"] == 207 and cfg["feature_sizes"] == [9, 25, 49]
     assert cfg["warmup_steps"] < cfg["total_steps"] and cfg["min_lr"] < cfg["lr"]
     assert cfg["grad_clip"] == 1.0
     assert cfg["eval_interval"] % cfg["log_interval"] == 0
+    assert cfg["init_from"] is None
+
+
+def test_the_two_stage_configs_fit_each_other_and_the_baseline():
+    small, pre, fine = (load_config(os.path.join(REPO, "configs", n + ".json"))
+                        for n in ("small", "pretrain_small", "finetune_small"))
+    for key in train_module.MODEL_KEYS:                    # --init-from demands the same model
+        assert small[key] == pre[key] == fine[key], key
+    # the fine-tuning run evaluates on the very excerpts of a from-scratch run with small.json, so losses compare
+    for key in ("eval_seed", "eval_batches", "batch_size", "context"):
+        assert small[key] == fine[key], key
+    assert fine["lr"] < pre["lr"] and fine["total_steps"] < small["total_steps"] < pre["total_steps"]
 
 
 # ------------------------------------------------------------------ data
@@ -773,3 +785,77 @@ def test_max_steps_never_extends_the_schedule(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "stopped at step 6 (finished)" in out
     assert load_checkpoint(str(tmp_path / "run" / "ckpt_last.pt"))["step"] == 6
+
+
+# ------------------------------------------------------------------ warm start (--init-from)
+
+def test_init_from_takes_the_weights_and_nothing_else(tmp_path, finished_run, capsys):
+    src = load_checkpoint(os.path.join(finished_run, "ckpt_last.pt"))
+    cfg = write_config(tmp_path, total_steps=20, eval_interval=10, warmup_steps=4, lr=0.001, min_lr=0.0001)
+    out = tmp_path / "fine"
+    capsys.readouterr()
+    assert run("--synthetic", "--out", out, "--config", cfg, "--init-from",
+               os.path.join(finished_run, "ckpt_last.pt"), "--max-steps", 0) == 0
+    banner = capsys.readouterr().out
+    assert "ckpt_last.pt (step 80 of that run" in banner and "new run" in banner
+
+    # before the first update the run holds exactly the weights it was started from ...
+    start = load_checkpoint(str(out / "ckpt_last.pt"))
+    assert start["step"] == 0 and start["tokens_seen"] == 0
+    for key in src["model"]:
+        assert torch.equal(start["model"][key], src["model"][key]), key
+    # ... and its first record is their loss on this run's validation set (the same excerpts as in the source run)
+    records = read_jsonl(out / "metrics.jsonl")
+    assert records[0]["event"] == "start" and records[0]["init_from"]["step"] == 80
+    assert records[0]["init_from"]["best_val_loss"] == src["best_val_loss"]
+    last_val = [r["val_loss"] for r in load_metrics(os.path.join(finished_run, "metrics.jsonl")) if "val_loss" in r][-1]
+    assert records[1]["step"] == 0 and records[1]["val_loss"] == pytest.approx(last_val, abs=1e-6)
+    assert records[1]["val_loss"] < 1.2                                  # far below an untrained model's 5.3
+    assert read_json(out / "config.json")["init_from"].endswith("ckpt_last.pt")
+
+    # the schedule and the optimizer are this run's own: step 1 uses the warmup of the new configuration
+    assert run("--out", out, "--resume") == 0
+    logs = load_metrics(str(out / "metrics.jsonl"))
+    assert logs[-1]["step"] == 20
+    first = next(r for r in logs if "lr" in r)
+    assert first["lr"] <= 0.001 + 1e-12
+    end = load_checkpoint(str(out / "ckpt_last.pt"))
+    assert end["step"] == 20 and not torch.equal(end["model"]["tok_emb.weight"], src["model"]["tok_emb.weight"])
+    assert end["best_val_loss"] <= records[1]["val_loss"]
+
+
+def test_resume_of_a_warm_started_run_is_exact(tmp_path, finished_run):
+    # the starting weights are loaded once; a resumed run continues from its own checkpoint
+    cfg = write_config(tmp_path, total_steps=30, eval_interval=10, warmup_steps=4)
+    init = os.path.join(finished_run, "ckpt_best.pt")
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert run("--synthetic", "--out", one, "--config", cfg, "--init-from", init) == 0
+    assert run("--synthetic", "--out", two, "--config", cfg, "--init-from", init, "--max-steps", 13) == 0
+    assert run("--out", two, "--resume") == 0
+    same_state(load_checkpoint(str(one / "ckpt_last.pt")), load_checkpoint(str(two / "ckpt_last.pt")))
+    assert curves(one) == curves(two)
+    # not vacuous: without the starting weights the same configuration ends elsewhere
+    cold = tmp_path / "cold"
+    assert run("--synthetic", "--out", cold, "--config", cfg) == 0
+    a, c = load_checkpoint(str(one / "ckpt_last.pt")), load_checkpoint(str(cold / "ckpt_last.pt"))
+    assert not torch.equal(a["model"]["tok_emb.weight"], c["model"]["tok_emb.weight"])
+
+
+def test_init_from_errors(tmp_path, finished_run, capsys):
+    init = os.path.join(finished_run, "ckpt_last.pt")
+    wide = write_config(tmp_path, "wide.json", d_model=32)
+    assert run("--synthetic", "--out", tmp_path / "a", "--config", wide, "--init-from", init) == 2
+    err = capsys.readouterr().err
+    assert "d_model=64" in err and "32" in err and "would not fit" in err and not (tmp_path / "a").exists()
+    assert run("--synthetic", "--out", tmp_path / "b", "--config", TINY, "--init-from", tmp_path / "nothing.pt") == 2
+    assert "does not exist" in capsys.readouterr().err
+    notckpt = tmp_path / "x.pt"
+    torch.save({"hello": 1}, str(notckpt))
+    assert run("--synthetic", "--out", tmp_path / "c", "--config", TINY, "--init-from", notckpt) == 2
+    assert "is not a cpoint-ckpt-1 checkpoint" in capsys.readouterr().err
+    assert run("--out", finished_run, "--resume", "--init-from", init) == 2
+    assert "only starts a new run" in capsys.readouterr().err
+    # dropout and the optimisation settings may differ from the source run
+    other = write_config(tmp_path, "other.json", dropout=0.0, lr=0.0005, min_lr=0.0001, total_steps=4, eval_interval=2,
+                         warmup_steps=1, log_interval=2)
+    assert run("--synthetic", "--out", tmp_path / "d", "--config", other, "--init-from", init) == 0

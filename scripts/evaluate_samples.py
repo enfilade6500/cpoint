@@ -43,7 +43,9 @@ safe_console()
 
 from cpoint import evalmetrics as E  # noqa: E402
 from cpoint import rules, tokens  # noqa: E402
+from cpoint.harmony import chord_profile, chord_rates  # noqa: E402
 from cpoint.score import Score  # noqa: E402
+from cpoint.texture import texture_profile, texture_rates  # noqa: E402
 
 HELD_OUT_SPLITS = ("val", "test")
 PROFILE_COLUMNS = (
@@ -576,8 +578,31 @@ def build_report(args, records, train, held, failed_loads, timings):
         "prefix included.")
     add("")
 
+    # ---------------------------------------------------------------- chords and texture
+    add("## 5. Chords and texture")
+    add("")
+    add("Pooled over the pieces of each group. *Chord share*: the share of the time with three or more voices "
+        "sounding in which they form a triad or seventh chord (`cpoint.harmony`). The other rows say how the "
+        "voices share the motion (`cpoint.texture`): a sampling temperature that is too low shows here, as block "
+        "chords over a walking bass, before it shows anywhere else.")
+    add("")
+    groups = [[r["score"] for r in ok], [t["score"] for t in train], [h["score"] for h in held]]
+    chords = [chord_rates([chord_profile(s) for s in g]) for g in groups]
+    textures = [[texture_profile(s) for s in g] for g in groups]
+    texture = [texture_rates(t) for t in textures]
+    ctrows = [["chord share"] + [pct(c["chord_share"]) for c in chords],
+              ["chord share, slices that begin on a beat"] + [pct(c["chord_share_on_beat"]) for c in chords],
+              ["instants with a new note at which one voice moves alone"] + [pct(t["lone_move_share"]) for t in texture],
+              ["of those, moves of the lowest voice"] + [pct(t["lone_moves_in_bass"]) for t in texture],
+              ["notes of the top voice that last an eighth or less"] + [pct(t["top_short_share"]) for t in texture],
+              ["intervals of the inner voices that are repeated notes"] + [pct(t["inner_repeat_share"]) for t in texture],
+              ["pieces in which an upper voice is on one pitch for more than half of the piece"]
+              + ["%d of %d" % (sum(p["static_pieces"] for p in t), len(t)) for t in textures]]
+    add(md_table(["", "samples", "reference (train)", "held-out"], ctrows, right=(1, 2, 3)))
+    add("")
+
     # ---------------------------------------------------------------- problems
-    add("## 5. Samples not evaluated")
+    add("## 6. Samples not evaluated")
     add("")
     if bad:
         add(md_table(["sample", "line", "tokens", "status", "reason"],
@@ -587,7 +612,7 @@ def build_report(args, records, train, held, failed_loads, timings):
         add("None: every record was decoded and evaluated.")
     add("")
     if failed_loads:
-        add("## 6. Reference pieces that could not be loaded")
+        add("## 7. Reference pieces that could not be loaded")
         add("")
         add(md_table(["piece", "reason"], [[pid, err[:300]] for pid, err in failed_loads]))
         add("")

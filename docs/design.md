@@ -216,6 +216,12 @@ def parse_kern_file(path: str, piece_id: str | None = None, source: str = "") ->
   under `OUT_DIR/<source>/` and a `report.tsv`.
 * `scripts/crosscheck_verovio.py DATA_DIR --out TSV` compares every parse
   with verovio's reading of the same file (onset and pitch of every note).
+  On the 581 core files (Bach chorales, WTC, inventions, Art of Fugue,
+  Musical Offering, organ fugues) it agrees on 579. The two exceptions:
+  `bach-wtc/kern/wtc2f03`, where a tie continues across a spine join and
+  verovio re-attacks the note (the parse follows the tie marks); and
+  `bach-wtc/kern/wtc2p04`, a prelude whose source file is rhythmically
+  inconsistent and should be left out of datasets.
 
 ## 6. Rule checker (`cpoint.rules`)
 

@@ -381,6 +381,10 @@ class State:
     ``voice``      index of the voice the next token belongs to, None outside a column
     ``pitches``    per voice: None silent, a MIDI pitch, or ``UNKNOWN`` (-1) for a voice of a
                    ``CONT`` sequence that has not been given a note or a rest yet
+    ``column_changed``  True once a voice token of the current column has changed its voice:
+                   ``P_m``, or ``REST`` for a voice that was sounding or undetermined. False
+                   while the column has only ``HOLD`` and ``REST`` of silent voices, and
+                   before the first column of a bar. ``encode`` writes no column that ends False.
     """
 
     def __init__(self, ids: Optional[Sequence[int]] = None) -> None:
@@ -396,6 +400,7 @@ class State:
         self.position: Optional[int] = None
         self.voice: Optional[int] = None
         self.pitches: List[Optional[int]] = []
+        self.column_changed = False
         self._vstate: List[int] = []
         self._nominal = 0            # ticks, nominal length of a bar in the current meter
         self._cap = _MAX_POS         # last position a FROM or a column may take
@@ -519,6 +524,7 @@ class State:
         self.bar_from = 0
         self._bar_to = None
         self.position = None
+        self.column_changed = False
         self._can_ts = True
         self._can_from = True
         self._mode = _M_BODY
@@ -538,9 +544,12 @@ class State:
         if mode == _M_VOICE:
             v = self.voice
             if token == REST:
+                if self._vstate[v] != _SILENT:
+                    self.column_changed = True
                 self._vstate[v] = _SILENT
                 self.pitches[v] = None
             elif token != HOLD:
+                self.column_changed = True
                 self._vstate[v] = _SOUNDING
                 self.pitches[v] = token - PITCH_BASE + PITCH_MIN
             elif self._vstate[v] == _UNDETERMINED:   # held in from before a CONT excerpt
@@ -558,6 +567,7 @@ class State:
                 beat = self.position // TPQ
                 self.position = TPQ * beat + s
                 self.voice = 0
+                self.column_changed = False
                 self._mode = _M_VOICE
                 feat = (0, 1 + beat, 1 + s)
             elif token >= BEAT_BASE:                 # a column that states its beat
@@ -583,6 +593,7 @@ class State:
             s = token - SUB_BASE
             self.position = TPQ * self._beat + s
             self.voice = 0
+            self.column_changed = False
             self._mode = _M_VOICE
             feat = (0, 1 + self._beat, 1 + s)
         elif mode == _M_START:

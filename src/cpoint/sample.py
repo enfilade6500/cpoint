@@ -10,13 +10,22 @@ come from the same state object, so they match what training computed with
 Command line, to write samples of a trained run to a file::
 
     python -m cpoint.sample --ckpt RUN/ckpt_best.pt --out RUN/samples.jsonl [--n 16]
-           [--prefix 1 12] [--max-new N] [--temperature 1.0] [--top-p 0.95] [--seed 0] [--device auto]
+           [--prefix 1 12 | --prefix-file FILE] [--max-new N] [--temperature 1.0] [--top-p 0.95]
+           [--seed 0] [--device auto] [--no-canonical] [--max-bars N] [--min-bars N]
+
+``--prefix-file`` reads the prefix from a file of whitespace-separated token
+ids (``scripts/make_prompt.py`` writes one from the first bars of a piece).
+The masks of ``cpoint.masks`` are applied on top of the grammar: ``canonical``
+unless ``--no-canonical`` is given, and ``max_bars`` for ``--max-bars`` and
+``--min-bars``, which count the bars of the prefix too. Every output line
+records these settings next to the ids.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import time
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -166,46 +175,136 @@ def load_model(ckpt_path: str, device: str = "cpu") -> Tuple[CpointModel, Dict[s
     return model.to(device).eval(), ckpt
 
 
+def read_prefix_file(path: str) -> List[int]:
+    """The token ids of a prefix file: integers separated by whitespace."""
+    with open(path, "r", encoding="utf-8") as fh:
+        words = fh.read().split()
+    try:
+        ids = [int(w) for w in words]
+    except ValueError:
+        raise ValueError(f"{path}: a prefix file holds token ids separated by whitespace") from None
+    if not ids:
+        raise ValueError(f"{path}: the prefix file holds no token ids")
+    return ids
+
+
+def _is_cpoint_state(state: Any) -> bool:
+    try:
+        from cpoint.tokens import State
+    except ImportError:
+        return False
+    return isinstance(state, State)
+
+
+def _make_mask(canonical: bool, max_bars: Optional[int], min_bars: Optional[int]) -> Any:
+    """The ``mask_fn`` of the command line: a fresh ``cpoint.masks`` mask, or None if nothing was asked for."""
+    from cpoint import masks  # imported late, like cpoint.tokens above
+    parts = []
+    if canonical:
+        parts.append(masks.canonical())
+    if max_bars is not None or min_bars is not None:
+        parts.append(masks.max_bars(max_bars, min_bars))
+    return masks.combine(*parts) if parts else None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m cpoint.sample", description="Write samples of a trained model.")
     ap.add_argument("--ckpt", required=True, help="a checkpoint written by cpoint.train")
     ap.add_argument("--out", required=True, help="output file, one JSON object per sample")
     ap.add_argument("--n", type=int, default=16, help="number of samples")
-    ap.add_argument("--prefix", type=int, nargs="+", default=[BOS], help="token ids to start from (default: BOS)")
+    ap.add_argument("--prefix", type=int, nargs="+", help="token ids to start from (default: BOS)")
+    ap.add_argument("--prefix-file", help="file of whitespace-separated token ids to start from, as written by "
+                                          "scripts/make_prompt.py (instead of --prefix)")
     ap.add_argument("--max-new", type=int, help="most tokens to add (default: up to the model's context)")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--seed", type=int, default=0, help="sample i uses seed + i")
     ap.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    ap.add_argument("--canonical", dest="canonical", action="store_true", default=None,
+                    help="sample only what the encoder would write: no column without a change, no repeated "
+                         "time signature, no FROM at 0, no TO at the nominal end (default)")
+    ap.add_argument("--no-canonical", dest="canonical", action="store_false", help="apply the grammar only")
+    ap.add_argument("--max-bars", type=int, help="the piece ends within this many bars, the prefix's bars included")
+    ap.add_argument("--min-bars", type=int, help="the piece does not end before it has this many bars")
     args = ap.parse_args(argv)
+
+    if args.prefix is not None and args.prefix_file is not None:
+        ap.error("give --prefix or --prefix-file, not both")
+    for name in ("max_bars", "min_bars"):
+        if getattr(args, name) is not None and getattr(args, name) < 1:
+            ap.error(f"--{name.replace('_', '-')} must be at least 1")
+    if args.max_bars is not None and args.min_bars is not None and args.min_bars > args.max_bars:
+        ap.error("--min-bars is more than --max-bars")
+    if args.prefix_file is not None:
+        try:
+            prefix = read_prefix_file(args.prefix_file)
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+    else:
+        prefix = [BOS] if args.prefix is None else list(args.prefix)
+
+    # The prefix must be grammatical; the masks need the grammar state of cpoint.tokens.
+    state = _default_state_factory()
+    try:
+        for token in prefix:
+            state.push(token)
+    except ValueError as exc:
+        print(f"error: the prefix is not a grammatical start: {exc}", file=sys.stderr)
+        return 2
+    if _is_cpoint_state(state):
+        canonical = True if args.canonical is None else args.canonical
+        prefix_bars = state.bar_index + 1
+        if args.max_bars is not None and prefix_bars > args.max_bars:
+            print(f"error: the prefix already has {prefix_bars} bars, --max-bars is {args.max_bars}", file=sys.stderr)
+            return 2
+    else:
+        if args.canonical or args.max_bars is not None or args.min_bars is not None:
+            print("error: --canonical, --max-bars and --min-bars need the grammar of cpoint.tokens", file=sys.stderr)
+            return 2
+        canonical = False
 
     device = "cuda" if args.device != "cpu" and torch.cuda.is_available() else "cpu"
     if args.device == "cuda" and device != "cuda":
         print("error: --device cuda was requested but CUDA is not available", file=sys.stderr)
         return 2
     model, ckpt = load_model(args.ckpt, device)
+    if len(prefix) > model.cfg.max_len:
+        print(f"error: the prefix has {len(prefix)} tokens, the model reads at most {model.cfg.max_len}",
+              file=sys.stderr)
+        return 2
     max_new = model.cfg.max_len if args.max_new is None else args.max_new
     print(f"model of step {ckpt['step']} on {device}; writing {args.n} samples to {args.out}", flush=True)
     with open(args.out, "w", encoding="utf-8") as fh:
         for i in range(args.n):
             record: Dict[str, Any] = {
                 "index": i, "seed": args.seed + i, "temperature": args.temperature, "top_p": args.top_p,
-                "prefix": args.prefix, "ckpt_step": ckpt["step"],
+                "prefix": prefix, "ckpt_step": ckpt["step"],
+                "canonical": canonical, "max_bars": args.max_bars, "min_bars": args.min_bars,
+                "prefix_file": args.prefix_file,
             }
+            mask = _make_mask(canonical, args.max_bars, args.min_bars)
+            started = time.perf_counter()
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", UserWarning)   # "max_len reached" is recorded as "ended"
-                    ids = generate(model, args.prefix, max_new, args.temperature, args.top_p, seed=args.seed + i)
-                new = len(ids) - len(args.prefix)
+                    ids = generate(model, prefix, max_new, args.temperature, args.top_p, mask_fn=mask,
+                                   seed=args.seed + i)
+                new = len(ids) - len(prefix)
                 record["ended"] = "eos" if ids[-1] == EOS and new > 0 else ("max_new" if new == max_new else "max_len")
             except GenerationError as exc:
                 ids = exc.ids
+                new = len(ids) - len(prefix)
                 record["ended"] = "error"
                 record["error"] = str(exc)
+            seconds = time.perf_counter() - started
+            if mask is not None:
+                record["mask"] = str(mask)                 # how it was made, with the defaults spelled out
+                record["mask_relaxed"] = mask.relaxed      # steps at which a mask had to give way; 0 is normal
             record["ids"] = ids
             fh.write(json.dumps(record) + "\n")
             fh.flush()
-            print(f"  sample {i}: {len(ids)} tokens, ended: {record['ended']}", flush=True)
+            speed = f", {1000 * seconds / new:.2f} ms per new token" if new > 0 else ""
+            print(f"  sample {i}: {len(ids)} tokens, ended: {record['ended']}{speed}", flush=True)
     return 0
 
 

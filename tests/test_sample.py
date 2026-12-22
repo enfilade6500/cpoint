@@ -350,3 +350,220 @@ def test_command_line_writes_samples(tmp_path, monkeypatch):
         assert r["ended"] in ("eos", "max_len", "max_new")
         assert (r["ended"] == "eos") == (r["ids"][-1] == EOS)
         toy_features(r["ids"])
+
+
+# ------------------------------------- command line: masks and prefix files
+# These use the real grammar (cpoint.tokens.State) and a model with random weights.
+import os  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+from cpoint import sample  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def tiny_checkpoint(path, max_len=2000):
+    """A checkpoint as cpoint.train writes it, as far as load_model reads it; near-uniform logits."""
+    torch.manual_seed(0)
+    cfg = ModelConfig(vocab_size=207, d_model=16, n_layers=1, n_heads=2, d_ff=32, dropout=0.0, max_len=max_len)
+    torch.save({"model_config": cfg.to_dict(), "model": CpointModel(cfg).state_dict(), "step": 5}, str(path))
+    return str(path)
+
+
+def read_records(path):
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+def pickup_prefix():
+    from cpoint import tokens
+
+    return [tokens.token_id(name) for name in
+            "BOS NV_2 BAR TSN_3 TSD_4 FROM BEAT_2 SUB_0 BEAT_2 SUB_0 P_67 P_55".split()]
+
+
+def test_command_line_masks_and_prefix_file(tmp_path):
+    from cpoint import tokens
+
+    ckpt = tiny_checkpoint(tmp_path / "ckpt.pt")
+    prefix = pickup_prefix()
+    prefix_file = tmp_path / "prompt.txt"
+    prefix_file.write_text("  ".join(map(str, prefix[:5])) + "\n" + "\t".join(map(str, prefix[5:])) + "\n\n")
+    assert sample.read_prefix_file(str(prefix_file)) == prefix
+
+    out = tmp_path / "samples.jsonl"
+    argv = ["--ckpt", ckpt, "--out", str(out), "--n", "5", "--seed", "3", "--device", "cpu",
+            "--prefix-file", str(prefix_file), "--max-bars", "4", "--min-bars", "3"]
+    assert main(argv) == 0
+    records = read_records(out)
+    assert [r["index"] for r in records] == [0, 1, 2, 3, 4]
+    ended = 0
+    for r in records:
+        assert (r["canonical"], r["max_bars"], r["min_bars"]) == (True, 4, 3)
+        assert r["prefix"] == prefix and r["prefix_file"] == str(prefix_file) and r["mask_relaxed"] == 0
+        assert r["mask"] == "combine(canonical(), max_bars(4, min_bars=3, end_threshold=0.5))"
+        assert (r["temperature"], r["top_p"], r["ckpt_step"]) == (1.0, 0.95, 5)   # the old settings are still there
+        ids = r["ids"]
+        assert ids[:len(prefix)] == prefix and ids.count(tokens.BAR) <= 4
+        assert r["ended"] in ("eos", "max_new", "max_len") and (r["ended"] == "eos") == (ids[-1] == EOS)
+        if r["ended"] == "eos":
+            ended += 1
+            assert 3 <= ids.count(tokens.BAR) <= 4
+            assert tokens.encode(tokens.decode(ids)) == ids                         # canonical
+    assert ended >= 3
+    # the same command gives the same samples
+    assert main(argv[:3] + [str(tmp_path / "again.jsonl")] + argv[4:]) == 0
+    assert [r["ids"] for r in read_records(tmp_path / "again.jsonl")] == [r["ids"] for r in records]
+
+    # --no-canonical and no bar limits: no mask at all; --canonical says what the default is
+    assert main(["--ckpt", ckpt, "--out", str(out), "--n", "2", "--device", "cpu", "--no-canonical",
+                 "--max-new", "30"]) == 0
+    for r in read_records(out):
+        assert (r["canonical"], r["max_bars"], r["min_bars"], r["prefix_file"]) == (False, None, None, None)
+        assert r["prefix"] == [BOS] and "mask_relaxed" not in r and "mask" not in r and len(r["ids"]) <= 31
+    assert main(["--ckpt", ckpt, "--out", str(out), "--n", "2", "--device", "cpu", "--canonical", "--prefix",
+                 *map(str, prefix), "--max-bars", "1"]) == 0
+    for r in read_records(out):
+        assert (r["canonical"], r["max_bars"], r["min_bars"], r["prefix_file"]) == (True, 1, None, None)
+        assert r["prefix"] == prefix and r["ids"].count(tokens.BAR) == 1 and r["mask_relaxed"] == 0
+
+
+def test_command_line_argument_errors(tmp_path, capsys):
+    ckpt = tiny_checkpoint(tmp_path / "ckpt.pt", max_len=40)
+    out = str(tmp_path / "samples.jsonl")
+    base = ["--ckpt", ckpt, "--out", out, "--n", "1", "--device", "cpu"]
+    good = tmp_path / "good.txt"
+    good.write_text(" ".join(map(str, pickup_prefix())))
+    (tmp_path / "words.txt").write_text("1 12 BAR")
+    (tmp_path / "empty.txt").write_text("\n")
+    for extra in (["--prefix", "1", "--prefix-file", str(good)],
+                  ["--prefix-file", str(tmp_path / "missing.txt")],
+                  ["--prefix-file", str(tmp_path / "words.txt")],
+                  ["--prefix-file", str(tmp_path / "empty.txt")],
+                  ["--max-bars", "0"], ["--min-bars", "-2"], ["--max-bars", "3", "--min-bars", "4"]):
+        with pytest.raises(SystemExit) as info:
+            main(base + extra)
+        assert info.value.code == 2
+    capsys.readouterr()
+    assert main(base + ["--prefix", "1", "4"]) == 2                       # BOS BAR: not grammatical
+    assert "not a grammatical start" in capsys.readouterr().err
+    two_bars = pickup_prefix() + [4]
+    assert main(base + ["--prefix", *map(str, two_bars), "--max-bars", "1"]) == 2
+    assert "already has 2 bars" in capsys.readouterr().err
+    long_prefix = pickup_prefix() + [4, 47, 71, 160, 150] * 8             # 52 tokens, the model reads 40
+    assert main(base + ["--prefix", *map(str, long_prefix)]) == 2
+    assert "at most 40" in capsys.readouterr().err
+    assert not os.path.exists(out)                                        # nothing was written in any of these
+    assert main(base + ["--prefix-file", str(good), "--max-new", "5"]) == 0
+
+
+def test_command_line_masks_need_the_cpoint_grammar(tmp_path, monkeypatch, capsys):
+    ckpt = tiny_checkpoint(tmp_path / "ckpt.pt", max_len=24)
+    out = tmp_path / "samples.jsonl"
+    monkeypatch.setattr(sample, "_default_state_factory", lambda: ToyState(vocab=207))
+    base = ["--ckpt", ckpt, "--out", str(out), "--n", "2", "--prefix", "1", "4", "--device", "cpu"]
+    assert main(base) == 0                               # canonical is on by default only where it can be
+    for r in read_records(out):
+        assert r["canonical"] is False and "mask_relaxed" not in r
+        toy_features(r["ids"])
+    for extra in (["--canonical"], ["--max-bars", "3"], ["--min-bars", "2"]):
+        assert main(base + extra) == 2
+        assert "need the grammar of cpoint.tokens" in capsys.readouterr().err
+
+
+def test_prompt_sample_render_pipeline(tmp_path):
+    """scripts/make_prompt.py -> cpoint.sample --prefix-file -> scripts/render_samples.py."""
+    from fractions import Fraction as F
+
+    from cpoint import rules, tokens
+    from cpoint.score import Score, make_score
+
+    # one quarter of pickup and three bars of 3/4: 10 quarters, 11 notes
+    piece = make_score([[(67, 1), (72, 2), (71, 1), (72, F(3, 2)), (74, F(1, 2)), (76, 1), (74, 3)],
+                        [(None, 1), (48, 3), (43, 2), (45, 1), (41, 3)]], meter=(3, 4), pickup=1,
+                       piece_id="tests/piece")
+    piece.save(str(tmp_path / "piece.json.gz"))
+    full = tokens.encode(piece, add_eos=False)
+
+    def script(name, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(REPO, "scripts", name), *map(str, args)],
+                              capture_output=True, text=True, cwd=REPO)
+
+    # the prompt: BOS NV and the first two bars (the pickup counts), no EOS
+    prompt = tmp_path / "prompt.txt"
+    done = script("make_prompt.py", tmp_path / "piece.json.gz", "--bars", 2, "--out", prompt)
+    assert done.returncode == 0 and done.stdout == ""
+    line = done.stderr.strip()
+    assert "\n" not in line and "tests/piece" in line and "first 2 of 4 bars" in line and "2 voices" in line
+    ids = [int(w) for w in prompt.read_text().split()]
+    assert ids == full[:tokens.bar_starts(full)[2]] and f"{len(ids)} tokens" in line
+    assert ids[0] == BOS and EOS not in ids and ids.count(tokens.BAR) == 2
+    to_stdout = script("make_prompt.py", tmp_path / "piece.json.gz", "--bars", 4)
+    assert to_stdout.returncode == 0 and [int(w) for w in to_stdout.stdout.split()] == full
+    assert script("make_prompt.py", tmp_path / "piece.json.gz", "--bars", 5).returncode == 2
+    assert script("make_prompt.py", tmp_path / "piece.json.gz", "--bars", 0).returncode == 2
+    assert script("make_prompt.py", tmp_path / "nothing.json.gz", "--bars", 1).returncode == 1
+
+    # two continuations
+    ckpt = tiny_checkpoint(tmp_path / "ckpt.pt")
+    samples = tmp_path / "samples.jsonl"
+    assert main(["--ckpt", ckpt, "--out", str(samples), "--n", "2", "--seed", "1", "--device", "cpu",
+                 "--prefix-file", str(prompt), "--max-bars", "5", "--min-bars", "5"]) == 0
+    records = read_records(samples)
+    assert all(r["ids"][:len(ids)] == ids for r in records)
+    # plus a line without a prefix, one that cannot be decoded, one with a bad id and one that is not a sample
+    with open(samples, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ids": tokens.encode(piece), "seed": 99}) + "\n")
+        fh.write(json.dumps({"index": 7, "ids": [1, 10, 4], "ended": "max_new", "prefix": [1]}) + "\n")
+        fh.write(json.dumps({"ids": [1, 10, 4, 500]}) + "\n")
+        fh.write("not json\n")
+
+    out = tmp_path / "rendered"
+    done = script("render_samples.py", samples, "--out", out, "--program", 6, "--tempo", 96)
+    assert done.returncode == 0, done.stderr
+    assert "3 of 6 samples rendered" in done.stderr and "3 with an error" in done.stderr
+    rows = [line.split("\t") for line in (out / "summary.tsv").read_text().splitlines()]
+    head, rows = rows[0], [dict(zip(rows[0], row)) for row in rows[1:]]
+    assert head[:5] == ["sample", "index", "seed", "tokens", "ended"] and head[-1] == "error"
+    assert [r["sample"] for r in rows] == ["sample_%03d" % k for k in range(6)]
+    assert [r["index"] for r in rows] == ["0", "1", "2", "7", "4", "5"]
+    for k, (row, record) in enumerate(zip(rows[:2], records)):
+        score = Score.load(str(out / f"sample_{k:03d}.json.gz"))
+        assert row["error"] == "" and row["seed"] == str(record["seed"]) and row["tokens"] == str(len(record["ids"]))
+        assert row["ended"] == record["ended"] and row["prefix_bars"] == "2" and row["voices"] == "2"
+        assert int(row["bars"]) == len(score.bars) <= 5
+        assert int(row["notes"]) == sum(len(v.notes) for v in score.voices)
+        assert abs(float(row["duration_quarters"]) - float(score.duration)) < 1e-6
+        assert [(n.onset, n.duration, n.pitch) for n in score.voices[0].notes] == \
+               [(n.onset, n.duration, n.pitch) for n in tokens.decode(record["ids"]).voices[0].notes]
+        assert (out / f"sample_{k:03d}.txt").read_text() == tokens.describe(record["ids"]) + "\n"
+        assert (out / f"sample_{k:03d}.mid").read_bytes()[:4] == b"MThd"
+        for name in ("parallel_fifths", "parallel_octaves"):
+            assert float(row[name]) >= 0 and float(row[name]) == int(float(row[name]))
+        for name in ("dissonant_notes_per_note", "diss_other_share", "melodic_steps_share",
+                     "voice_crossing_time_share"):
+            assert row[name] == "nan" or 0.0 <= float(row[name]) <= 1.0
+    whole = rows[2]                                                       # the piece itself, no prefix recorded
+    assert (whole["seed"], whole["ended"], whole["prefix_bars"], whole["bars"], whole["notes"], whole["error"]) == \
+           ("99", "eos", "", "4", "11", "")
+    profile = rules.profile(piece)
+    assert whole["duration_quarters"] == "10" and profile["parallel_fifths"] == 1      # bars 2-3: G-D to A-E
+    assert whole["parallel_fifths"] == "1" and whole["parallel_octaves"] == str(int(profile["parallel_octaves"]))
+    assert abs(float(whole["melodic_steps_share"]) - profile["melodic_steps"] / profile["melodic_intervals"]) < 1e-5
+    assert rows[3]["ended"] == "max_new" and rows[3]["prefix_bars"] == "0" and "cannot decode" in rows[3]["error"]
+    assert rows[3]["bars"] == "" and "cannot decode" in rows[4]["error"] and "not a sample" in rows[5]["error"]
+    for k in (3, 4, 5):
+        assert not (out / f"sample_{k:03d}.mid").exists() and not (out / f"sample_{k:03d}.json.gz").exists()
+    assert (out / "sample_003.txt").exists() and not (out / "sample_005.txt").exists()
+    # the printed table has the same rows
+    printed = done.stdout.splitlines()
+    assert len(printed) == 7 and printed[0].split()[:5] == ["sample", "idx", "seed", "tok", "ended"]
+    assert printed[1].split()[0] == "sample_000" and "cannot decode" in printed[4]
+
+    mido = pytest.importorskip("mido")
+    mid = mido.MidiFile(str(out / "sample_002.mid"))
+    assert mid.type == 1 and len(mid.tracks) == 3 and mid.ticks_per_beat == 480
+    assert [m.tempo for m in mid.tracks[0] if m.type == "set_tempo"] == [625000]            # 96 per minute
+    assert [m.program for t in mid.tracks[1:] for m in t if m.type == "program_change"] == [6, 6]
+    assert sum(m.type == "note_on" for t in mid.tracks for m in t) == 11

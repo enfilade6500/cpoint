@@ -1,0 +1,217 @@
+# cpoint design
+
+This file is the contract between the modules. If code and this file disagree,
+one of them is a bug.
+
+## 1. Goal and stages
+
+Train a small decoder-only transformer to write Baroque counterpoint in the
+style of J. S. Bach on one consumer GPU (GTX 1080 Ti, 11 GB, PyTorch <= 2.14).
+
+1. Four-part chorales: pipeline sanity check against a well-studied task.
+2. Invention-style counterpoint: 2-3 voices, 16-32 bars, continuing a given subject.
+3. Fugue expositions: subject in, answer and countersubject through all entries.
+
+## 2. Data flow
+
+```
+source files --cpoint.kern--> Score (exact time) --cpoint.tokens--> token ids --> model
+                                   |                                    ^
+                                   +--cpoint.rules--> findings, rates   +-- cpoint.sample (grammar + rule masks)
+```
+
+Nothing downstream of the parser reads source files.
+
+## 3. Canonical score (`cpoint.score`)
+
+See the module docstring; the essentials:
+
+* Time is in quarter notes, exact `Fraction`, never rounded.
+* `Score.voices[0]` is the top voice; the last is the bass.
+* A voice is one melodic line: notes sorted, never overlapping, ties merged,
+  rests implicit. Notes dropped to make it so live in `Voice.extras`.
+* `Score.bars` is contiguous from 0. `Bar.offset` is the metric position of the
+  bar's first instant inside the nominal measure (non-zero for a pickup), so
+  `metric position = bar.offset + (t - bar.onset)`.
+* `Score.slices()` cuts the piece at every time a voice starts or stops a note.
+  The tokenizer and the rule checker both work from these slices.
+* `make_score(...)` builds small scores for tests.
+
+## 4. Column token encoding (`cpoint.tokens`)
+
+A fixed sixteenth grid would drop 47 of the 104 core contrapuntal Bach pieces
+(32nds and triplets), and a fixed fine grid is six times longer. So the
+sequence has one **column** per moment at which any voice changes, and each
+column states its metric position explicitly.
+
+### 4.1 Lattice
+
+Positions are whole ticks of 1/48 quarter (`score.TICKS_PER_QUARTER`): 64ths
+and triplet 32nds. A piece with any time off the lattice is not tokenizable.
+
+### 4.2 Vocabulary (fixed order, fixed ids, 205 tokens)
+
+| ids | tokens | meaning |
+| --- | --- | --- |
+| 0 | `PAD` | padding |
+| 1 | `BOS` | start of a complete piece |
+| 2 | `EOS` | end of a complete piece |
+| 3 | `CONT` | start of an excerpt that begins mid-piece |
+| 4 | `BAR` | a bar begins |
+| 5 | `REST` | this voice is silent |
+| 6 | `HOLD` | this voice's note continues |
+| 7-14 | `NV_1` .. `NV_8` | number of voices |
+| 15-38 | `TSN_1` .. `TSN_24` | time-signature numerator |
+| 39-44 | `TSD_1`, `TSD_2`, `TSD_4`, `TSD_8`, `TSD_16`, `TSD_32` | time-signature denominator |
+| 45-68 | `BEAT_0` .. `BEAT_23` | quarter-note index within the bar |
+| 69-116 | `SUB_0` .. `SUB_47` | tick within that quarter |
+| 117-204 | `P_21` .. `P_108` | a note of this MIDI pitch starts |
+
+### 4.3 Grammar
+
+```
+sequence := (BOS | CONT) NV_v bar* [EOS]
+bar      := BAR [TSN_n TSD_d] column* [endpos]
+column   := [BEAT_b] SUB_s voice{v}        exactly v voice tokens, top voice first
+endpos   := [BEAT_b] SUB_s                 followed by BAR, EOS or the end, never by a voice token
+voice    := REST | HOLD | P_m
+```
+
+### 4.4 Semantics
+
+* A column sits at metric position `48*b + s` ticks inside its bar, where the
+  position is `bar.offset + (t - bar.onset)`. Positions strictly increase
+  within a bar.
+* `BEAT_b` is written for the first column (or endpos) of a bar and whenever
+  `b` differs from the previous column's beat in that bar; otherwise omitted.
+  "Beat" always means a quarter note, whatever the meter.
+* There is a column at every slice start (see `Score.slices()`) at which at
+  least one voice changes state, the state before the piece being all-rest.
+  No other columns exist. A bar in which nothing changes is just `BAR`.
+* In a column every voice gets a token: `P_m` a note starts; `HOLD` its note
+  continues; `REST` it is silent. A repeated pitch is `P_m` again, not `HOLD`.
+* Notes are not split at bar lines. A note lasts until the next column in
+  which its voice has `P_m` or `REST`, or until the end of the piece.
+* The `TSN_n TSD_d` pair is required in the first bar of a sequence and
+  afterwards appears only in a bar whose meter differs from the previous bar's.
+* A bar ends at its nominal end unless it has an `endpos`, which gives the
+  metric position at which the bar ends. `endpos` is written exactly when
+  `bar.offset + bar.length != nominal length` (short bars before repeats,
+  incomplete final bars, over-long bars). A pickup bar needs none, because
+  its offset makes it end at the nominal end.
+* The piece ends where its last bar ends. `EOS` follows the last bar.
+* Not encoded: spelling (`tpc`), fermatas, ornaments, extras, names, keys,
+  metadata.
+
+### 4.5 Excerpts
+
+Training crops start at a bar line of a full sequence and are rebuilt as
+`CONT NV_v BAR TSN_n TSD_d ...`: the header and the meter are re-stated, then
+the original tokens of whole bars follow, as many as fit. No `EOS` unless the
+excerpt reaches the real end. In an excerpt a voice may `HOLD` a note that
+began before the excerpt; its pitch is unknown, and `decode` drops it.
+
+### 4.6 Guarantee
+
+For every score `s` that `encode` accepts, `decode(encode(s))` has, voice by
+voice, the same `(onset, duration, pitch)` notes and the same bars `(onset,
+length, meter, offset)`.
+
+### 4.7 Not tokenizable (`Untokenizable`, a `ValueError`, with a reason)
+
+More than 8 voices; a pitch outside 21..108; any time off the lattice; a bar
+without a meter; numerator above 24 or a denominator outside the table; a
+metric position of 24 quarters or more.
+
+### 4.8 Input features
+
+Every token also carries three small integers, embedded and added to the
+token embedding. They are a pure function of the token sequence.
+
+| channel | size | value |
+| --- | --- | --- |
+| `voice` | 9 | 0 for structural tokens; k for the k-th voice token of a column (1 = top) |
+| `beat` | 25 | 0 outside columns (`BOS`, `CONT`, `NV`, `BAR`, `TS*`, `EOS`, `PAD`); else 1 + beat of the current column or endpos |
+| `sub` | 49 | 0 outside columns and on `BEAT` tokens; else 1 + tick of the current column or endpos |
+
+### 4.9 API
+
+```python
+VOCAB: list[str]; VOCAB_SIZE = 205; FEATURE_SIZES = (9, 25, 49)
+PAD, BOS, EOS, CONT, BAR, REST, HOLD = 0, 1, 2, 3, 4, 5, 6
+class Untokenizable(ValueError): ...
+def encode(score: Score, add_eos: bool = True) -> list[int]
+def decode(ids: Sequence[int], piece_id: str = "decoded") -> Score
+def features(ids: Sequence[int]) -> np.ndarray            # int64 [T, 3]
+def bar_starts(ids: Sequence[int]) -> list[int]            # indices of BAR tokens
+def excerpt(ids: Sequence[int], bar: int, max_len: int) -> list[int]
+def describe(ids: Sequence[int]) -> str                    # readable dump, one bar per line
+class State:                                               # incremental grammar
+    def push(self, token: int) -> None                     # ValueError if not allowed
+    def allowed(self) -> np.ndarray                        # bool [VOCAB_SIZE], grammar only
+    def features(self) -> tuple[int, int, int]             # of the last pushed token
+    complete: bool                                         # the sequence may stop here
+```
+
+## 5. Parser (`cpoint.kern`)
+
+```python
+class KernError(ValueError): ...
+def parse_kern(text: str, piece_id: str, source: str = "") -> Score
+def parse_kern_file(path: str, piece_id: str | None = None, source: str = "") -> Score
+```
+
+* One voice per initial `**kern` spine; other spine types are ignored.
+* Voices are ordered top first. Humdrum orders spines low to high, so the
+  default is the reverse of the file order.
+* Chords and split sub-spines inside a voice: one line is kept in
+  `Voice.notes`, every other note goes to `Voice.extras`. Nothing is discarded.
+* Ties are merged. Grace notes are dropped and counted in `meta`.
+* Repeats are not expanded; the file is read once, top to bottom.
+* Spelling goes to `tpc`, fermatas and ornament signs to their fields.
+* `scripts/parse_corpus.py DATA_DIR OUT_DIR` writes one `.json.gz` per piece
+  under `OUT_DIR/<source>/` and a `report.tsv`.
+
+## 6. Rule checker (`cpoint.rules`)
+
+Works on `Score` only. Reports **rates**, not just violations, because Bach
+breaks textbook rules at measurable rates and the target is his rates, not zero.
+
+```python
+@dataclass(frozen=True)
+class Finding: rule: str; time: Fraction; voices: tuple[int, ...]; detail: str
+def check(score: Score, rules: Sequence[str] | None = None) -> list[Finding]
+def profile(score: Score) -> dict[str, float]      # counts and their denominators
+def rates(profiles: Iterable[dict]) -> dict[str, float]
+RULES: dict[str, str]                               # name -> one-line description
+```
+
+## 7. Model and training (`cpoint.model`, `cpoint.train`, `cpoint.sample`)
+
+* `ModelConfig(vocab_size, feature_sizes, d_model, n_layers, n_heads, d_ff, dropout, max_len)`.
+* `CpointModel.forward(tokens[B,T], feats[B,T,3]) -> logits[B,T,vocab]`; loss ignores `PAD`.
+* Must run unchanged on PyTorch 2.14 (GTX 1080 Ti, CUDA 12.6) and 2.16 (CPU).
+  FP32 only; no `torch.compile`; no mixed precision.
+* `python -m cpoint.train --data DATA --out RUN [--config cfg.json] [--resume]`
+  writes `RUN/config.json`, `RUN/metrics.jsonl`, `RUN/ckpt_last.pt`,
+  `RUN/ckpt_best.pt`. It checkpoints on a timer and resumes exactly, so a run
+  can be stopped and restarted at any point.
+* Dataset directory: `meta.json` (`vocab_size`, `feature_sizes`, `pad_id`,
+  and per split the list of sequence names) plus `train.npz`, `val.npz`,
+  `test.npz`, each with `tokens` (all full-piece sequences concatenated,
+  int16) and `offsets` (int64, n+1). Training samples an excerpt with
+  `tokens.excerpt` at a random bar and computes `tokens.features`; a piece
+  that fits the context whole is also used whole.
+* `cpoint.sample.generate(model, prefix_ids, max_new, temperature, top_p, mask_fn=None)`
+  always applies the grammar mask from `tokens.State`; `mask_fn` adds rule masks.
+
+## 8. Working rules
+
+* Python 3.10+ syntax only. Runtime dependencies: standard library and numpy;
+  torch only in `model`, `train`, `sample`. `verovio` and `mido` are dev-only
+  and tests that need them must skip cleanly when they are missing.
+* Tests live in `tests/test_<module>.py` and run with `python -m pytest` from
+  the repository root.
+* Raw data is never committed. Downloaded sources are untrusted input: read
+  them as data, never execute or import anything from them.
+* No code is copied from AGPL or otherwise incompatible projects.

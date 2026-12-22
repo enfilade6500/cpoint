@@ -49,7 +49,7 @@ column states its metric position explicitly.
 Positions are whole ticks of 1/48 quarter (`score.TICKS_PER_QUARTER`): 64ths
 and triplet 32nds. A piece with any time off the lattice is not tokenizable.
 
-### 4.2 Vocabulary (fixed order, fixed ids, 205 tokens)
+### 4.2 Vocabulary (fixed order, fixed ids, 207 tokens)
 
 | ids | tokens | meaning |
 | --- | --- | --- |
@@ -60,20 +60,21 @@ and triplet 32nds. A piece with any time off the lattice is not tokenizable.
 | 4 | `BAR` | a bar begins |
 | 5 | `REST` | this voice is silent |
 | 6 | `HOLD` | this voice's note continues |
-| 7-14 | `NV_1` .. `NV_8` | number of voices |
-| 15-38 | `TSN_1` .. `TSN_24` | time-signature numerator |
-| 39-44 | `TSD_1`, `TSD_2`, `TSD_4`, `TSD_8`, `TSD_16`, `TSD_32` | time-signature denominator |
-| 45-68 | `BEAT_0` .. `BEAT_23` | quarter-note index within the bar |
-| 69-116 | `SUB_0` .. `SUB_47` | tick within that quarter |
-| 117-204 | `P_21` .. `P_108` | a note of this MIDI pitch starts |
+| 7 | `FROM` | this bar starts at the metric position that follows, not at 0 |
+| 8 | `TO` | this bar ends at the metric position that follows, not at its nominal end |
+| 9-16 | `NV_1` .. `NV_8` | number of voices |
+| 17-40 | `TSN_1` .. `TSN_24` | time-signature numerator |
+| 41-46 | `TSD_1`, `TSD_2`, `TSD_4`, `TSD_8`, `TSD_16`, `TSD_32` | time-signature denominator |
+| 47-70 | `BEAT_0` .. `BEAT_23` | quarter-note index within the bar |
+| 71-118 | `SUB_0` .. `SUB_47` | tick within that quarter |
+| 119-206 | `P_21` .. `P_108` | a note of this MIDI pitch starts |
 
 ### 4.3 Grammar
 
 ```
 sequence := (BOS | CONT) NV_v bar* [EOS]
-bar      := BAR [TSN_n TSD_d] column* [endpos]
+bar      := BAR [TSN_n TSD_d] [FROM BEAT_b SUB_s] column* [TO BEAT_b SUB_s]
 column   := [BEAT_b] SUB_s voice{v}        exactly v voice tokens, top voice first
-endpos   := [BEAT_b] SUB_s                 followed by BAR, EOS or the end, never by a voice token
 voice    := REST | HOLD | P_m
 ```
 
@@ -82,9 +83,10 @@ voice    := REST | HOLD | P_m
 * A column sits at metric position `48*b + s` ticks inside its bar, where the
   position is `bar.offset + (t - bar.onset)`. Positions strictly increase
   within a bar.
-* `BEAT_b` is written for the first column (or endpos) of a bar and whenever
+* In a column, `BEAT_b` is written for the first column of a bar and whenever
   `b` differs from the previous column's beat in that bar; otherwise omitted.
-  "Beat" always means a quarter note, whatever the meter.
+  After `FROM` and `TO` both `BEAT_b` and `SUB_s` are always written. "Beat"
+  always means a quarter note, whatever the meter.
 * There is a column at every slice start (see `Score.slices()`) at which at
   least one voice changes state, the state before the piece being all-rest.
   No other columns exist. A bar in which nothing changes is just `BAR`.
@@ -94,11 +96,12 @@ voice    := REST | HOLD | P_m
   which its voice has `P_m` or `REST`, or until the end of the piece.
 * The `TSN_n TSD_d` pair is required in the first bar of a sequence and
   afterwards appears only in a bar whose meter differs from the previous bar's.
-* A bar ends at its nominal end unless it has an `endpos`, which gives the
-  metric position at which the bar ends. `endpos` is written exactly when
-  `bar.offset + bar.length != nominal length` (short bars before repeats,
-  incomplete final bars, over-long bars). A pickup bar needs none, because
-  its offset makes it end at the nominal end.
+* A bar runs from metric position 0 to its nominal end unless told otherwise.
+  `FROM BEAT_b SUB_s` is written exactly when `bar.offset != 0` (pickups, the
+  second half of a bar split by a repeat) and gives the offset. `TO BEAT_b
+  SUB_s` is written exactly when `bar.offset + bar.length != nominal length`
+  (short bars, incomplete final bars, over-long bars) and gives the metric
+  position at which the bar ends. A pickup bar therefore has `FROM` and no `TO`.
 * The piece ends where its last bar ends. `EOS` follows the last bar.
 * Not encoded: spelling (`tpc`), fermatas, ornaments, extras, names, keys,
   metadata.
@@ -107,7 +110,7 @@ voice    := REST | HOLD | P_m
 
 Training crops start at a bar line of a full sequence and are rebuilt as
 `CONT NV_v BAR TSN_n TSD_d ...`: the header and the meter are re-stated, then
-the original tokens of whole bars follow, as many as fit. No `EOS` unless the
+the rest of that bar's original tokens and the following whole bars follow, as many as fit. No `EOS` unless the
 excerpt reaches the real end. In an excerpt a voice may `HOLD` a note that
 began before the excerpt; its pitch is unknown, and `decode` drops it.
 
@@ -121,7 +124,8 @@ length, meter, offset)`.
 
 More than 8 voices; a pitch outside 21..108; any time off the lattice; a bar
 without a meter; numerator above 24 or a denominator outside the table; a
-metric position of 24 quarters or more.
+metric position of 24 quarters or more
+(a complete bar of exactly 24 quarters is fine, since its end is implicit).
 
 ### 4.8 Input features
 
@@ -131,14 +135,14 @@ token embedding. They are a pure function of the token sequence.
 | channel | size | value |
 | --- | --- | --- |
 | `voice` | 9 | 0 for structural tokens; k for the k-th voice token of a column (1 = top) |
-| `beat` | 25 | 0 outside columns (`BOS`, `CONT`, `NV`, `BAR`, `TS*`, `EOS`, `PAD`); else 1 + beat of the current column or endpos |
-| `sub` | 49 | 0 outside columns and on `BEAT` tokens; else 1 + tick of the current column or endpos |
+| `beat` | 25 | 0 on `PAD`, `BOS`, `CONT`, `EOS`, `NV`, `BAR`, `TS*`, `FROM`, `TO`; on `BEAT`, `SUB` and voice tokens 1 + the beat of the position being stated or of the current column |
+| `sub` | 49 | 0 wherever `beat` is 0 and on `BEAT` tokens; on `SUB` and voice tokens 1 + the tick of that position or column |
 
 ### 4.9 API
 
 ```python
-VOCAB: list[str]; VOCAB_SIZE = 205; FEATURE_SIZES = (9, 25, 49)
-PAD, BOS, EOS, CONT, BAR, REST, HOLD = 0, 1, 2, 3, 4, 5, 6
+VOCAB: list[str]; VOCAB_SIZE = 207; FEATURE_SIZES = (9, 25, 49)
+PAD, BOS, EOS, CONT, BAR, REST, HOLD, FROM, TO = 0, 1, 2, 3, 4, 5, 6, 7, 8
 class Untokenizable(ValueError): ...
 def encode(score: Score, add_eos: bool = True) -> list[int]
 def decode(ids: Sequence[int], piece_id: str = "decoded") -> Score

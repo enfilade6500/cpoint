@@ -72,7 +72,7 @@ and triplet 32nds. A piece with any time off the lattice is not tokenizable.
 ### 4.3 Grammar
 
 ```
-sequence := (BOS | CONT) NV_v bar* [EOS]
+sequence := (BOS | CONT) NV_v bar+ [EOS]
 bar      := BAR [TSN_n TSD_d] [FROM BEAT_b SUB_s] column* [TO BEAT_b SUB_s]
 column   := [BEAT_b] SUB_s voice{v}        exactly v voice tokens, top voice first
 voice    := REST | HOLD | P_m
@@ -127,7 +127,30 @@ without a meter; numerator above 24 or a denominator outside the table; a
 metric position of 24 quarters or more
 (a complete bar of exactly 24 quarters is fine, since its end is implicit).
 
-### 4.8 Input features
+### 4.8 Edge cases settled during implementation
+
+* A sequence has at least one bar; `decode` raises `ValueError` on a prefix
+  that does not yet contain a complete bar header.
+* A bar whose `FROM` position or last column lies at or beyond the nominal
+  end cannot end implicitly: it must carry `TO`, and `State` neither allows
+  `BAR`/`EOS` nor reports `complete` until it does.
+* A `TO` position is greater than 0 and greater than the `FROM` position and
+  the last column position. `BEAT_23 SUB_47` is not available to `FROM` or a
+  column unless the nominal bar is 24 quarters or longer, since no `TO`
+  could follow it.
+* The 24-quarter limit applies to positions that must be written (columns,
+  `FROM`, `TO`). A score that fails `Score.validate()` is refused with the
+  extra reason code `invalid_score`.
+* `excerpt(ids, 0, max_len)` keeps `BOS`: it returns the original sequence if
+  it fits, else a `BOS`-headed prefix of whole bars.
+* `decode` ignores anything after the last point at which `State.complete`
+  was true, and trailing `PAD`.
+* `State` checks the grammar, not canonical form. It accepts a column in
+  which nothing changes, a repeated time signature, `FROM` at 0 and `TO` at
+  the nominal end; all decode correctly, but `encode(decode(x))` can then be
+  shorter than `x`. Generation should mask these.
+
+### 4.9 Input features
 
 Every token also carries three small integers, embedded and added to the
 token embedding. They are a pure function of the token sequence.
@@ -138,7 +161,7 @@ token embedding. They are a pure function of the token sequence.
 | `beat` | 25 | 0 on `PAD`, `BOS`, `CONT`, `EOS`, `NV`, `BAR`, `TS*`, `FROM`, `TO`; on `BEAT`, `SUB` and voice tokens 1 + the beat of the position being stated or of the current column |
 | `sub` | 49 | 0 wherever `beat` is 0 and on `BEAT` tokens; on `SUB` and voice tokens 1 + the tick of that position or column |
 
-### 4.9 API
+### 4.10 API
 
 ```python
 VOCAB: list[str]; VOCAB_SIZE = 207; FEATURE_SIZES = (9, 25, 49)
@@ -200,10 +223,12 @@ RULES: dict[str, str]                               # name -> one-line descripti
   writes `RUN/config.json`, `RUN/metrics.jsonl`, `RUN/ckpt_last.pt`,
   `RUN/ckpt_best.pt`. It checkpoints on a timer and resumes exactly, so a run
   can be stopped and restarted at any point.
-* Dataset directory: `meta.json` (`vocab_size`, `feature_sizes`, `pad_id`,
-  and per split the list of sequence names) plus `train.npz`, `val.npz`,
+* Dataset directory, written by `scripts/build_dataset.py`: `meta.json`
+  (`vocab_size`, `feature_sizes`, `pad_id`, `splits` mapping each split to
+  its list of sequence names, `build` settings) plus `train.npz`, `val.npz`,
   `test.npz`, each with `tokens` (all full-piece sequences concatenated,
-  int16) and `offsets` (int64, n+1). Training samples an excerpt with
+  int16) and `offsets` (int64, n+1), and `pieces.tsv` (split, split unit and
+  reason for every piece left out). Training samples an excerpt with
   `tokens.excerpt` at a random bar and computes `tokens.features`; a piece
   that fits the context whole is also used whole.
 * `cpoint.sample.generate(model, prefix_ids, max_new, temperature, top_p, mask_fn=None)`

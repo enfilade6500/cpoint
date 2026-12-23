@@ -11,12 +11,15 @@ generated music:
    `cpoint.rules`? (section 4)
 
 Section 5 adds basic shape statistics, section 6 describes the script, section
-7 gives values measured on real data, section 8 the known weaknesses.
+7 gives values measured on real data, section 8 the known weaknesses, and
+section 9 the blind listening test, which asks the question the metrics
+cannot: can a listener tell the samples from real pieces?
 
 Contents: [1 Scope](#1-scope) · [2 Memorization](#2-memorization) ·
 [3 Imitation](#3-imitation) · [4 Rule-rate comparison](#4-rule-rate-comparison) ·
 [5 Shape](#5-shape) · [6 Script and report](#6-script-and-report) ·
-[7 Values on real data](#7-values-on-real-data) · [8 Known weaknesses](#8-known-weaknesses)
+[7 Values on real data](#7-values-on-real-data) · [8 Known weaknesses](#8-known-weaknesses) ·
+[9 Blind listening test](#9-blind-listening-test)
 
 ## 1. Scope
 
@@ -472,3 +475,48 @@ memory with the scores loaded; a query against it 3 - 20 ms.
   memorization separates it.
 * **Per-voice shape numbers pool by voice index**, which is meaningful only
   across pieces of the same layout.
+
+## 9. Blind listening test
+
+`scripts/blind_test.py make` writes numbered MIDI clips in shuffled order:
+`n` model samples (12 by default) and as many real pieces from the dataset's
+validation and test splits, with an answer sheet and a hidden key.
+`scripts/blind_test.py score` compares the filled-in sheet with the key.
+
+**What is made equal**, so that only the music can give a clip away:
+
+* Every clip, real or sampled, is decoded from tokens and rendered by the same
+  code with the same instrument, tempo and loudness. A real piece therefore
+  loses what the model cannot write: fermatas, ornaments, titles, voice names.
+* Only samples that ended by themselves are used (`ended` is `eos` and the
+  sample has fewer bars than `--max-bars`); a sample cut off by the bar limit
+  or the context stops in mid-phrase.
+* For every chosen sample, the real piece nearest to it in length (in
+  quarters, among those not yet taken) is used.
+* Real pieces are transposed by a random amount within the range the training
+  data was transposed by (`build.transpose` in the dataset's `meta.json`):
+  that is the spread of keys the model learned to write in.
+* With `--ckpt` the samples are drawn fresh, with a random seed, so the
+  listener has not heard them before.
+
+**The listener** gives, for every clip, a guess (Bach or model) and a rating
+from 1 to 5.
+
+**What is reported.**
+
+* *Identification*: the number of correct guesses `k` out of `n`, and the
+  probability that `n` fair coin flips give `k` or more heads (the exact
+  binomial tail, one-sided). With 24 clips, 17 or more correct has a
+  probability under 5%; with 16 clips, 12 or more.
+* *Ratings*: the mean and median rating of the real pieces and of each group
+  of samples, the difference of the means, and the share of all ways to
+  redistribute the labels over the ratings that give a difference at least as
+  large in absolute value (a two-sided permutation test; enumerated exactly up
+  to 200,000 ways, estimated from 20,000 random ones beyond that).
+
+**What it cannot show.** One listener and two dozen clips detect only large
+differences: a result at chance level means "not told apart at this sample
+size", not "indistinguishable". The published tests this follows (DeepBach,
+BachBot) used hundreds to thousands of listeners and short extracts; this one
+uses whole pieces, which also exposes weak phrase structure. Real pieces are
+heard as the tokens carry them, so without fermata holds.

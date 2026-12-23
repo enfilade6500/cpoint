@@ -161,6 +161,30 @@ voice-leading and dissonance rates compare with Bach's own, and how much the
 voices imitate each other. Definitions are in `docs/evaluation.md` and
 `docs/rules.md`.
 
+### Blind listening test
+
+Numbers do not say whether the music is good, and listening to samples alone
+has no yardstick. This puts fresh samples next to real chorales the model
+never saw, in shuffled order and with nothing but the music to tell them
+apart (same instrument, tempo, lengths and spread of keys):
+
+```
+python scripts/blind_test.py make --ckpt runs/chorales-ft/ckpt_best.pt --dataset data/datasets/chorales --parsed data/parsed --out runs/chorales-ft/blind
+```
+
+It writes 24 clips (12 real, 12 sampled; about a quarter of an hour of music)
+and `answers.txt`. Listen, and for every clip write `b` (Bach) or `m` (model)
+and a rating from 1 to 5 into `answers.txt`. Leave the `key` folder closed
+until you are done. Then:
+
+```
+python scripts/blind_test.py score runs/chorales-ft/blind
+```
+
+The result says how many clips were identified, how the real pieces and the
+samples were rated, and how often chance alone would do as well; it is saved
+as `result.md` next to the clips. `--n` sets the number of clips per side.
+
 ## 6. Pretrain on more music, then fine-tune
 
 The chorales alone are 137,000 tokens of music. The model of step 3 has

@@ -18,9 +18,17 @@ the voices are not coordinated well enough: they form a chord 76% of the time
 against Bach's 87%, and have about nine parallel fifths or octaves per piece
 against Bach's one in twelve pieces. A lower sampling temperature does not
 repair that; it makes the texture plain instead (block chords over a walking
-bass). The next step is pretraining on all the voice-separated music, then
-fine-tuning on the chorales: section 6 of
-[docs/training.md](docs/training.md). Whether it helps is not known yet.
+bass).
+
+Pretraining on all the voice-separated music and then fine-tuning on the
+chorales (section 6 of [docs/training.md](docs/training.md)) lowered the
+validation loss to 0.65 and brought the samples closer to Bach on every
+measure: chords 81% of the time, a texture like Bach's, about seven parallels
+per piece. By ear the samples are still weak. Converted roughly into the unit
+of the published chorale models (nats per voice per 16th note), 0.65 is about
+0.38, between Coconet's 0.436 and Music Transformer's 0.335; an exact figure
+on the standard split has not been measured. The next step is a blind
+listening test against real chorales (`scripts/blind_test.py`).
 
 ## How it fits together
 
@@ -37,7 +45,7 @@ kern scores --cpoint.kern--> Score --cpoint.tokens--> token ids --cpoint.train--
 | [docs/rules.md](docs/rules.md) | Exact definitions of the counterpoint statistics |
 | [docs/evaluation.md](docs/evaluation.md) | Memorization, imitation and rate-comparison metrics |
 | `src/cpoint/` | `score` (exact-time score model), `kern` (parser), `tokens`, `rules`, `harmony`, `texture`, `model`, `data`, `train`, `sample`, `masks`, `midi`, `evalmetrics` |
-| `scripts/` | Fetching and parsing the corpus, building datasets, rendering and evaluating samples, corpus diagnostics |
+| `scripts/` | Fetching and parsing the corpus, building datasets, rendering and evaluating samples, a blind listening test, corpus diagnostics |
 | `configs/` | `small` (5.1M parameters, the first chorale run), `pretrain_small` and `finetune_small` (the same model in two stages), `base` (26.4M), `cpu_demo`, `tiny` (tests) |
 
 ## Data

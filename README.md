@@ -24,11 +24,20 @@ Pretraining on all the voice-separated music and then fine-tuning on the
 chorales (section 6 of [docs/training.md](docs/training.md)) lowered the
 validation loss to 0.65 and brought the samples closer to Bach on every
 measure: chords 81% of the time, a texture like Bach's, about seven parallels
-per piece. By ear the samples are still weak. Converted roughly into the unit
-of the published chorale models (nats per voice per 16th note), 0.65 is about
-0.38, between Coconet's 0.436 and Music Transformer's 0.335; an exact figure
-on the standard split has not been measured. The next step is a blind
-listening test against real chorales (`scripts/blind_test.py`).
+per piece. Converted roughly into the unit of the published chorale models
+(nats per voice per 16th note), 0.65 is about 0.38, between Coconet's 0.436
+and Music Transformer's 0.335; an exact figure on the standard split has not
+been measured. In a blind comparison with real chorales
+(`scripts/blind_test.py make`) the one listener so far could not readily tell
+the samples from Bach; the test was not completed and scored. The chorale
+stage ends there: it was the check that the pipeline works.
+
+The current stage is counterpoint: Bach's inventions, fugues and related
+pieces for two to five voices, 125 for training and 13 held out (section 7 of
+the training guide). No piece of that music fits in the model's context, so
+it is judged on continuations: `scripts/blind_test.py pairs` plays the same
+four bars of a held-out piece twice, followed by Bach's next eight bars and
+by the model's. No model has been fine-tuned on this data yet.
 
 ## How it fits together
 

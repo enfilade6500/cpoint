@@ -37,12 +37,14 @@ from typing import List, Optional, Tuple, Union
 from .score import Score
 
 __all__ = ["write_midi", "midi_bytes", "score_to_events", "resolution_for", "channel_of",
-           "BASE_RESOLUTION", "MAX_RESOLUTION", "PERCUSSION_CHANNEL", "CHURCH_ORGAN", "HARPSICHORD", "PIANO"]
+           "BASE_RESOLUTION", "MAX_RESOLUTION", "PERCUSSION_CHANNEL", "CHURCH_ORGAN", "HARPSICHORD", "PIANO",
+           "SQUARE_LEAD"]
 
 BASE_RESOLUTION = 480        # ticks per quarter; finer resolutions are multiples of this
 MAX_RESOLUTION = 0x7FFF      # the header gives the resolution 15 bits
 PERCUSSION_CHANNEL = 9       # "channel 10" counted from one: never used for a voice
 CHURCH_ORGAN, HARPSICHORD, PIANO = 19, 6, 0   # General MIDI programs, counted from zero
+SQUARE_LEAD = 80                              # the sound the listening scripts use: sustained, few overtones
 
 #: One event of a track: ``(time in ticks from the start of the piece, the event's bytes)``.
 Event = Tuple[int, bytes]

@@ -514,6 +514,33 @@ from 1 to 5.
   large in absolute value (a two-sided permutation test; enumerated exactly up
   to 200,000 ways, estimated from 20,000 random ones beyond that).
 
+**Pairs.** Music that is longer than the model's context cannot be compared
+piece against piece. `scripts/blind_test.py pairs` compares continuations
+instead. A passage of `--prompt-bars + --bars` bars (4 + 8 by default) is cut
+from a held-out piece, either from its first bar or from inside it, at least
+that many bars after the start and ending at least two bars before the end.
+The model is given the tokens of the passage up to and including the `BAR`
+token that begins the first bar after the prompt, and writes until the passage
+has its full number of bars (`--min-bars` and `--max-bars` are both set to
+it). One clip of the pair is the composer's passage, the other the model's;
+which is `a` and which is `b` is random. The two are identical up to the bar
+line where the prompt ends.
+
+* The model gets one attempt per passage. A continuation that does not fit the
+  context is drawn again with the next seed, at most three times (the key
+  records the number); a passage whose own tokens exceed 85% of the context is
+  not used.
+* Kinds of passage alternate, and pieces take turns in a random order.
+* The listener says which clip is the composer's and rates both. Reported:
+  correct picks with the binomial tail, also by kind of passage; the mean
+  ratings; and the mean of the differences within pairs, with the share of all
+  ways to swap the two ratings within pairs that give a mean difference at
+  least as large in absolute value (a sign-flip test, exact up to 17 pairs
+  with unequal ratings, estimated from 20,000 random swaps beyond).
+* `key/samples.jsonl` holds the model's passages and `key/bach.jsonl` the
+  composer's, both with the prompt as `prefix`, so that
+  `scripts/evaluate_samples.py` measures the two on the same footing.
+
 **What it cannot show.** One listener and two dozen clips detect only large
 differences: a result at chance level means "not told apart at this sample
 size", not "indistinguishable". The published tests this follows (DeepBach,

@@ -103,9 +103,10 @@ python -m cpoint.sample --ckpt runs/chorales-small/ckpt_best.pt --out runs/chora
 python scripts/render_samples.py runs/chorales-small/samples.jsonl --out runs/chorales-small/samples
 ```
 
-`runs/chorales-small/samples/` then holds one MIDI file per sample (church
-organ, one track per voice), the decoded score, a readable token dump, and
-`summary.tsv` with a few rule counts per sample.
+`runs/chorales-small/samples/` then holds one MIDI file per sample (a square
+synthesizer sound, one track per voice), the decoded score, a readable token
+dump, and `summary.tsv` with a few rule counts per sample. `--program 19`
+gives a church organ instead.
 
 To continue a real chorale the model has never seen, give it the first bars
 of a test piece (`pieces.tsv` in the dataset folder lists the splits):
@@ -272,9 +273,87 @@ python scripts/sweep_sampling.py --ckpt runs/chorales-ft/ckpt_best.pt --dataset 
 Whether pretraining helps is the open question this run answers; it has not
 been tried at this size.
 
-## 7. What to send back
+## 7. Counterpoint
+
+The chorales were the check that the pipeline works. This stage is the music
+the project is after: Bach's inventions and sinfonias, fugues of the
+Well-Tempered Clavier, the Art of Fugue, the Musical Offering and organ
+fugues, for two to five voices. It starts from the pretrained model of
+section 6, which never saw the held-out pieces used here.
+
+Build the dataset (under a minute):
+
+```
+python scripts/build_dataset.py data/parsed data/datasets/counterpoint --sources bach-wtc bach-inventions bach-art-of-fugue bach-musical-offering organ-fugues --pin data/datasets/pretrain --split-by piece --min-voices 2 --test-frac 0 --exclude artfugue-016a
+```
+
+* `--pin data/datasets/pretrain`: every piece keeps the split it had in
+  pretraining, so the 13 held-out pieces are pieces the pretrained model was
+  not trained on.
+* `--exclude artfugue-016a`: this held-out piece shares a line of 34 notes
+  with a training piece (`artfugue-016b`, another form of the same fugue), so
+  it is not a fair test piece. No other held-out piece shares more than 5
+  chords in a row, or 21 notes of one voice, with anything the pretrained
+  model was trained on.
+
+Expected last lines:
+
+```
+train sequences   1500  tokens  5,104,368
+val   sequences     13  tokens     48,210
+test  sequences      0  tokens          0
+```
+
+That is 125 training pieces and 13 held out. Fine-tune from the pretrained
+weights (about 10 minutes):
+
+```
+python -m cpoint.train --data data/datasets/counterpoint --out runs/counterpoint-ft --config configs/finetune_small.json --init-from runs/pretrain-small/ckpt_best.pt
+```
+
+The banner must show `eval set 128 excerpts, 115,803 tokens, fingerprint
+ab6278d4059b`. The `step 0` line is the pretrained model on held-out
+counterpoint before any fine-tuning; it is saved as `ckpt_best.pt` and stays
+the best if fine-tuning does not improve on it. To compare a validation loss
+with figures per voice and sixteenth note, multiply it by 0.90 (the tokens per
+voice and sixteenth in these 13 pieces).
+
+No piece of this music fits in what the model can write at once (about 22
+bars), so the listening test is a different one: pairs of clips that begin
+with the same four bars of a held-out piece and then go on for eight bars,
+one as Bach wrote it and one as the model continues it.
+
+```
+python scripts/blind_test.py pairs --ckpt runs/counterpoint-ft/ckpt_best.pt --dataset data/datasets/counterpoint --parsed data/parsed --out runs/counterpoint-ft/pairs
+```
+
+It writes 12 pairs (`pair_01_a.mid`, `pair_01_b.mid`, ...; about a quarter of
+an hour of music) and `answers.txt`. Half of the passages open a piece, half
+come from inside one. For each pair, write which clip is Bach's (`a` or `b`)
+and a rating from 1 to 5 for each clip, for example `3 b 2 4`. Leave the
+`key` folder closed until you are done. Then:
+
+```
+python scripts/blind_test.py score runs/counterpoint-ft/pairs
+python scripts/evaluate_samples.py --samples runs/counterpoint-ft/pairs/key/samples.jsonl --dataset data/datasets/counterpoint --parsed data/parsed --out runs/counterpoint-ft/pairs/report_model.md
+python scripts/evaluate_samples.py --samples runs/counterpoint-ft/pairs/key/bach.jsonl --dataset data/datasets/counterpoint --parsed data/parsed --out runs/counterpoint-ft/pairs/report_bach.md
+```
+
+The first command says how often Bach's clip was picked and how the two were
+rated. The other two measure the same things on the model's continuations and
+on Bach's own bars of the same passages: copying from training pieces, the
+rule rates, and imitation between the voices. In whole pieces of this music
+38% of the notes belong to a figure that another voice imitates, against 3%
+in the chorales; `report_bach.md` gives the figure for these twelve passages,
+which is the one to compare the model's with.
+
+The model gets one attempt per passage; nothing is picked by ear.
+
+## 8. What to send back
 
 From `runs/chorales-small`: `metrics.jsonl`, `config.json`, `samples.jsonl`
 and `report.md`. After section 6: `metrics.jsonl` of `runs/pretrain-small`
-and `runs/chorales-ft`, and `runs/chorales-ft/sweep/sweep.md`. They are small
-text files. The checkpoints are not needed.
+and `runs/chorales-ft`, and `runs/chorales-ft/sweep/sweep.md`. After section
+7: `metrics.jsonl` of `runs/counterpoint-ft`, and `result.md`,
+`report_model.md` and `report_bach.md` from `runs/counterpoint-ft/pairs`.
+They are small text files. The checkpoints are not needed.

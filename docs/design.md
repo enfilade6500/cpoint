@@ -302,7 +302,16 @@ RULES: dict[str, str]                               # name -> one-line descripti
   in the chorales, and several of those are mislabelled suspensions.
 * Fermatas are parsed (`Note.fermata`) but not tokenized, so the model is not
   told where chorale phrases end and the MIDI files do not hold those notes
-  longer.
+  longer. The published chorale models (BachBot, DeepBach) do use them. This
+  was left as it is when the chorale stage ended; it matters far less in
+  fugues and inventions.
+* The counterpoint dataset has 13 held-out pieces and no separate test split:
+  the same pieces give the validation loss that picks the checkpoint and the
+  passages of the listening test. With one listener and a dozen pairs the
+  second use is the weaker measurement by far, so this is accepted.
+* In the listening test in pairs the model may change the meter in its
+  continuation (the grammar allows it); the two clips then differ in length.
+  That is the model's own mistake and is left audible.
 * Seven organ fugues are stored bottom voice first and are left out
   (`voice_order_not_descending`) instead of being turned over.
 * With `--split-by piece` two versions or movements of one work can land on

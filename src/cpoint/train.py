@@ -28,8 +28,9 @@ the weights are taken: the optimizer, the step count, the schedule and the
 best validation loss start fresh, from this run's configuration and data. The
 model settings (``MODEL_KEYS``) must equal those of the checkpoint. The first
 record, at step 0, is then the loss of the starting weights on this run's
-validation set. ``--resume`` never looks at ``--init-from`` again: it
-continues from the run's own checkpoint.
+validation set, and those weights are saved as ``ckpt_best.pt`` right away:
+if training never improves on them, they stay the best. ``--resume`` never
+looks at ``--init-from`` again: it continues from the run's own checkpoint.
 """
 from __future__ import annotations
 
@@ -484,8 +485,12 @@ def train(out_dir: str, config_path: Optional[str] = None, resume: bool = False,
     try:
         if step == 0 and not resume:   # an untrained model: about ln(vocab_size); with --init-from: the starting weights
             best_val = evaluate(model, eval_batches, device)
-            log({"event": "log", "step": 0, "val_loss": best_val, "best_val_loss": best_val,
-                 "elapsed_sec": round(elapsed(), 3)})
+            record = {"event": "log", "step": 0, "val_loss": best_val, "best_val_loss": best_val,
+                      "elapsed_sec": round(elapsed(), 3)}
+            if init_note is not None:      # the starting weights are the best so far, and may stay the best
+                record["is_best"] = True
+                checkpoint(best_path)
+            log(record)
 
         model.train()
         last_save = time.monotonic()

@@ -33,9 +33,9 @@ file has ten significant digits, the screen fewer.
 ``decode`` ignores a tail that stops in the middle of a column or bar end, so a
 sample that ran into ``max_new`` is rendered up to its last complete point. A
 sample that cannot be decoded gets a row with the reason, and no MIDI file or
-score. ``--program`` is the General MIDI program, counted from zero (19 church
-organ, the default; 6 harpsichord; 0 piano); ``--tempo`` is in quarters per
-minute (default 72). The samples file is read as data only.
+score. ``--program`` is the General MIDI program, counted from zero (80 square
+lead, the default; 19 church organ; 6 harpsichord; 0 piano); ``--tempo`` is in
+quarters per minute (default 72). The samples file is read as data only.
 """
 from __future__ import annotations
 
@@ -164,8 +164,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Render samples to MIDI, scores, token dumps and a summary table.")
     ap.add_argument("samples", help="a .jsonl file written by python -m cpoint.sample")
     ap.add_argument("--out", required=True, help="directory for the output files (created if missing)")
-    ap.add_argument("--program", type=int, default=midi.CHURCH_ORGAN,
-                    help="General MIDI program from 0: 19 church organ (default), 6 harpsichord, 0 piano")
+    ap.add_argument("--program", type=int, default=midi.SQUARE_LEAD,
+                    help="General MIDI program from 0: 80 square lead (default), 19 church organ, 6 harpsichord, "
+                         "0 piano")
     ap.add_argument("--tempo", type=float, default=72.0, help="quarters per minute (default 72)")
     args = ap.parse_args(argv)
     if not 0 <= args.program <= 127:

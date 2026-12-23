@@ -824,6 +824,30 @@ def test_init_from_takes_the_weights_and_nothing_else(tmp_path, finished_run, ca
     assert end["best_val_loss"] <= records[1]["val_loss"]
 
 
+def test_the_starting_weights_stay_the_best_if_training_does_not_improve_on_them(tmp_path, finished_run, capsys):
+    src = load_checkpoint(os.path.join(finished_run, "ckpt_best.pt"))
+    harmful = write_config(tmp_path, lr=1.0, min_lr=0.5, warmup_steps=1, total_steps=20, eval_interval=10)
+    out = tmp_path / "worse"
+    capsys.readouterr()
+    assert run("--synthetic", "--out", out, "--config", harmful, "--init-from",
+               os.path.join(finished_run, "ckpt_best.pt")) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("step      0/20 | val") and " * |" in line for line in shown)
+    logs = [r for r in load_metrics(str(out / "metrics.jsonl")) if "val_loss" in r]
+    assert logs[0]["step"] == 0 and logs[0]["is_best"] is True
+    assert all(r["val_loss"] > logs[0]["val_loss"] and not r["is_best"] for r in logs[1:])   # it only got worse
+    best = load_checkpoint(str(out / "ckpt_best.pt"))
+    assert best["step"] == 0 and best["best_val_loss"] == logs[0]["val_loss"]
+    for key in src["model"]:
+        assert torch.equal(best["model"][key], src["model"][key]), key
+    last = load_checkpoint(str(out / "ckpt_last.pt"))
+    assert last["step"] == 20 and last["best_val_loss"] == logs[0]["val_loss"]
+    # a run from scratch saves no best checkpoint before it has learned anything
+    cold = tmp_path / "cold"
+    assert run("--synthetic", "--out", cold, "--config", TINY, "--max-steps", 0) == 0
+    assert not (cold / "ckpt_best.pt").exists() and "is_best" not in load_metrics(str(cold / "metrics.jsonl"))[0]
+
+
 def test_resume_of_a_warm_started_run_is_exact(tmp_path, finished_run):
     # the starting weights are loaded once; a resumed run continues from its own checkpoint
     cfg = write_config(tmp_path, total_steps=30, eval_interval=10, warmup_steps=4)
